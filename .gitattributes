@@ -1,0 +1,10 @@
+# Text files: normalise to LF in the repository
+* text=auto eol=lf
+
+# Binary artefacts (produced at run time, never committed)
+*.pptx binary
+*.potx binary
+*.pdf  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary

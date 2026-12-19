@@ -1,0 +1,15 @@
+{
+  "case_id": "example-zinc-foliar-2026",
+  "audience": "first-year MSc students (journal club)",
+  "duration_minutes": 5,
+  "max_slides": 7,
+  "language": "en",
+  "paper": "materials/paper.md",
+  "output_contract": {
+    "deck": {"file": "deck.pptx", "description": "editable presentation"},
+    "evidence_map": {"file": "evidence_map.json", "description": "page-level evidence map"},
+    "slide_outline": {"file": "slide_outline.json"},
+    "speaker_notes": {"file": "speaker_notes.md"},
+    "validation_report": {"file": "validation_report.json"}
+  }
+}
