@@ -102,6 +102,17 @@ def paper_numbers(full_text: str) -> set:
     return out
 
 
+def numbers_not_in_paper(text: str, nums: set) -> list[str]:
+    """Number tokens in ``text`` that do not occur in the paper number set ``nums``."""
+    bad = []
+    for m in _NUM_RE.finditer(norm_ws(text)):
+        raw = m.group(0)
+        n = normalize_number(raw)
+        if not (n in nums or normalize_number(raw.rstrip("%")) in nums):
+            bad.append(raw)
+    return bad
+
+
 def slide_text(sl: dict, include_subtitle: bool = True) -> str:
     """All reader-visible text of a spec slide (title, bullets, caption label).
 
@@ -119,7 +130,22 @@ def slide_text(sl: dict, include_subtitle: bool = True) -> str:
     if include_subtitle and sl.get("role") == "title":
         for s in sl.get("subtitle") or []:
             parts.append(s.get("text", "") if isinstance(s, dict) else str(s))
+    td = sl.get("table_data")
+    if isinstance(td, dict):
+        parts.extend(str(c) for c in (td.get("headers") or []))
+        for r in td.get("rows") or []:
+            parts.extend(str(c) for c in (r or []))
     return "\n".join(parts)
+
+
+_KIND_BY_TYPE = {"figure": "figure", "table": "table", "abstract": "abstract"}
+
+
+def _slide_number_issues(sl: dict, nums: set) -> list[dict]:
+    """Numbers displayed on a slide (title, bullets, labels, native table cells) not found in the paper."""
+    stext = slide_text(sl, include_subtitle=False)
+    return [{"value": raw, "normalized": normalize_number(raw), "found_in_paper": False}
+            for raw in numbers_not_in_paper(stext, nums)]
 
 
 def build_evidence_map(spec: dict, structure: dict, page_texts: list[str],
@@ -143,6 +169,10 @@ def build_evidence_map(spec: dict, structure: dict, page_texts: list[str],
                 "section": e.get("section", ""),
                 "quote": e.get("quote", ""),
             }
+            # semantic fields carried from the spec: what it backs, how strong, what caveat applies
+            for k in ("kind", "confidence", "supports", "caveat"):
+                if e.get(k):
+                    ent[k] = e[k]
             # figure/table label existence
             if ent["type"] in ("figure", "table"):
                 ent["label_exists"] = ent["ref"] in cap_labels
@@ -159,16 +189,24 @@ def build_evidence_map(spec: dict, structure: dict, page_texts: list[str],
             else:
                 ent.update({"verified": bool(ent.get("ref_exists", True)), "match": "reference_only",
                             "matched_page": ent.get("page"), "score": None})
+            ent.setdefault("kind", _KIND_BY_TYPE.get(ent["type"], "text"))
+            if not ent.get("confidence"):
+                if not ent.get("verified"):
+                    ent["confidence"] = "low"
+                elif ent.get("match") == "fuzzy":
+                    ent["confidence"] = "medium"
+                else:
+                    ent["confidence"] = "high"
             entries_out.append(ent)
 
         # numbers on the slide must exist in the paper text (title-slide meta line excluded)
         stext = slide_text(sl, include_subtitle=False)
+        bad_set = set(numbers_not_in_paper(stext, nums))
         slide_nums = []
         for m in _NUM_RE.finditer(norm_ws(stext)):
             raw = m.group(0)
-            n = normalize_number(raw)
-            found = n in nums or normalize_number(raw.rstrip("%")) in nums
-            slide_nums.append({"value": raw, "normalized": n, "found_in_paper": bool(found)})
+            slide_nums.append({"value": raw, "normalized": normalize_number(raw),
+                               "found_in_paper": raw not in bad_set})
         unverified_nums = [x for x in slide_nums if not x["found_in_paper"]]
 
         # summary counts for the slide
@@ -239,12 +277,54 @@ def evidence_map_markdown(em: dict, spec: dict) -> str:
         lines.append("### Slide %d - %s" % (s["slide"], s["title"]))
         for e in s.get("evidence", []):
             q = e.get("quote") or "(reference only)"
-            lines.append("- [%s] %s | p.%s | %s | match=%s | %s" % (
+            lines.append("- [%s] %s | p.%s | %s | match=%s | confidence=%s | %s" % (
                 e.get("type"), e.get("ref") or e.get("section"), e.get("matched_page") or e.get("page"),
-                e.get("match"), e.get("score"), "verified" if e.get("verified") else "UNVERIFIED"))
+                e.get("match"), e.get("score"), e.get("confidence", "high"),
+                "verified" if e.get("verified") else "UNVERIFIED"))
             lines.append("  > %s" % q.replace("\n", " "))
+            if e.get("supports"):
+                lines.append("  - supports: %s" % e["supports"])
+            if e.get("caveat"):
+                lines.append("  - caveat: %s" % e["caveat"])
         if s.get("unverified_numbers"):
             lines.append("- **numbers not found in paper**: " + ", ".join(
                 x["value"] for x in s["unverified_numbers"]))
         lines.append("")
     return "\n".join(lines)
+
+
+def check_spec_content(spec: dict, page_texts: list[str]) -> dict:
+    """Fast content lint for a hand-edited spec: quote verification + number traceability.
+
+    Used by ``p2s.py spec-check`` so an agent can iterate on slide_spec.json
+    without a full build / render cycle.
+    """
+    full_text = norm_ws("\n".join(page_texts or []))
+    nums = paper_numbers(full_text)
+    n_entries = n_quotes = n_verified = 0
+    bad_quotes, bad_nums, no_evidence = [], [], []
+    for i, sl in enumerate(spec.get("slides") or [], 1):
+        for e in sl.get("evidence") or []:
+            n_entries += 1
+            q = e.get("quote") or ""
+            if not q:
+                continue
+            n_quotes += 1
+            v = verify_quote(q, page_texts, full_text)
+            if v["verified"]:
+                n_verified += 1
+            else:
+                bad_quotes.append({"slide": i, "ref": e.get("ref") or e.get("section") or "",
+                                   "match": v["match"], "score": v["score"], "quote": norm_ws(q)[:160]})
+        for x in _slide_number_issues(sl, nums):
+            bad_nums.append({"slide": i, "value": x["value"]})
+        if not sl.get("evidence"):
+            no_evidence.append(i)
+    return {
+        "checked": True,
+        "quotes": {"entries": n_entries, "quotes": n_quotes, "verified": n_verified,
+                   "unverified": len(bad_quotes)},
+        "unverified_quotes": bad_quotes,
+        "unverified_numbers": bad_nums,
+        "slides_without_evidence": no_evidence,
+    }

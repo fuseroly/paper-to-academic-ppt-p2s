@@ -708,6 +708,121 @@ def crop_figures(doc: Document, structure: dict, pdf_path: str, out_dir: str,
     return results
 
 
+# --------------------------------------------------------------------------
+# Native table data (optional accelerator: PyMuPDF page.find_tables)
+# --------------------------------------------------------------------------
+def _clean_cell(v) -> str:
+    return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
+
+
+def normalize_table_rows(rows, paper_nums: set | None = None):
+    """Validate detected table rows into {'headers', 'rows', 'source'} or None.
+
+    Accepted only when the grid is rectangular, 2-8 columns wide, 2-17 rows
+    tall, every cell is short, most cells are non-empty and (when ``paper_nums``
+    is given) every number in it also occurs in the paper text.
+    """
+    if not rows:
+        return None
+    grid = [[_clean_cell(c) for c in r] for r in rows if r is not None]
+    grid = [r for r in grid if any(r)]
+    if len(grid) < 2:
+        return None
+    ncol = max(len(r) for r in grid)
+    grid = [r + [""] * (ncol - len(r)) for r in grid]
+    keep = [c for c in range(ncol) if any(r[c] for r in grid)]     # drop empty columns
+    grid = [[r[c] for c in keep] for r in grid]
+    ncol = len(grid[0])
+    if not (2 <= ncol <= 8) or not (2 <= len(grid) <= 17):
+        return None
+    cells = [c for r in grid for c in r]
+    if any(len(c) > 80 for c in cells) or sum(1 for c in cells if c) < 0.6 * len(cells):
+        return None
+    if sum(1 for c in grid[0] if c) < max(2, ncol // 2):
+        return None
+    if paper_nums is not None:
+        import p2s_evidence as EVX
+        for c in cells:
+            if EVX.numbers_not_in_paper(c, paper_nums):
+                return None
+    return {"headers": grid[0], "rows": grid[1:], "source": "pymupdf-find_tables"}
+
+
+def extract_table_grids(pdf_path: str, structure: dict, crops: list | None = None) -> dict:
+    """Detect native table grids for table captions with PyMuPDF ``page.find_tables``.
+
+    Returns ``{caption label: {'headers', 'rows', 'source', 'bbox'}}``.  Without
+    PyMuPDF (or when no reliable grid is found) the dict is empty and the
+    cropped table image is used instead.
+    """
+    fitz = _fitz_module()
+    if fitz is None:
+        return {}
+    try:
+        import p2s_evidence as EVX
+        doc = fitz.open(pdf_path)
+    except Exception:
+        return {}
+    crop_by_label = {c.get("label"): c for c in (crops or [])}
+    try:
+        all_text = [doc[p].get_text("text") or "" for p in range(doc.page_count)]
+    except Exception:
+        all_text = []
+    nums = EVX.paper_numbers(EVX.norm_ws("\n".join(all_text)))
+    out = {}
+    try:
+        for cap in structure.get("captions") or []:
+            if cap.get("kind") != "table":
+                continue
+            page_no = int(cap.get("page") or 0)
+            if page_no < 1 or page_no > doc.page_count:
+                continue
+            region = (crop_by_label.get(cap.get("label")) or {}).get("bbox")
+            try:
+                import contextlib
+                import io
+                with contextlib.redirect_stdout(io.StringIO()):   # PyMuPDF prints an advert hint
+                    found = doc[page_no - 1].find_tables()
+                tables = list(getattr(found, "tables", found) or [])
+            except Exception:
+                continue
+            best = None
+            for t in tables:
+                try:
+                    bb = [float(v) for v in t.bbox]
+                except Exception:
+                    continue
+                if region is not None:
+                    ix = min(bb[2], region[2]) - max(bb[0], region[0])
+                    iy = min(bb[3], region[3]) - max(bb[1], region[1])
+                    if ix <= 0 or iy <= 0:
+                        continue
+                    score = ix * iy
+                else:
+                    cbb = cap.get("bbox")
+                    if cbb and bb[1] < cbb[3] - 2:       # a table sits below its caption
+                        continue
+                    score = getattr(t, "row_count", 0) * getattr(t, "col_count", 0)
+                if best is None or score > best[0]:
+                    best = (score, t, bb)
+            if best is None:
+                continue
+            try:
+                rows = best[1].extract() or []
+            except Exception:
+                continue
+            grid = normalize_table_rows(rows, nums)
+            if grid:
+                grid["bbox"] = [round(v, 1) for v in best[2]]
+                out[cap["label"]] = grid
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return out
+
+
 def text_stats(full_text: str) -> dict:
     words = re.findall(r"[A-Za-z0-9]+", full_text)
     return {"chars": len(full_text), "words": len(words)}

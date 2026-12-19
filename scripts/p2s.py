@@ -362,6 +362,11 @@ def analyze(rec: dict, workdir: str) -> dict:
             raise AnalysisError(str(exc))
         structure = PDF.analyze_paper(doc)
         crops = PDF.crop_figures(doc, structure, paper, os.path.join(workdir, "figures"), dpi=150)
+        # optional accelerator: native table grids via PyMuPDF find_tables (ruled tables)
+        grids = PDF.extract_table_grids(paper, structure, crops)
+        for c in crops:
+            if c.get("label") in grids:
+                c["table_data"] = grids[c["label"]]
         _write_json(os.path.join(workdir, "paper_text.json"),
                     {"pages": len(doc.pages), "page_sizes": doc.page_sizes, "backend": doc.backend,
                      "meta": doc.meta})
@@ -471,6 +476,7 @@ def _slide_briefs(spec: dict) -> list[dict]:
             "n_bullets": len(bullets),
             "figure_or_table": (fig or {}).get("label") if fig else None,
             "figure_page": (fig or {}).get("page") if fig else None,
+            "native_table": bool(sl.get("table_data")),
             "source_refs": refs,
             "evidence_pages": pages,
             "has_notes": bool(sl.get("notes")),
@@ -678,6 +684,11 @@ def _build_and_finish(rec: dict, spec: dict, workdir: str, output: str,
 
     # uncertainties + change log
     uncertainties = _collect_uncertainties(spec, ev, render_manifest, structure, build_report, rec)
+    spec_check = S.validate_spec(spec)
+    for e in spec_check["errors"]:
+        uncertainties.append({"kind": "spec_error", "severity": "high", "detail": e})
+    for w in spec_check["warnings"]:
+        uncertainties.append({"kind": "spec_warning", "severity": "low", "detail": w})
     _write_json(os.path.join(output, "uncertainties.json"), {"items": uncertainties})
     change_log = _change_log(rec, spec, build_report, render_manifest, ev)
     with open(os.path.join(output, "change_log.jsonl"), "w", encoding="utf-8") as fh:
@@ -850,6 +861,8 @@ def _change_log(rec, spec, build_report, render_manifest, ev) -> list[dict]:
                      "template_sample_slides_removed": build_report.get("template_sample_slides_removed"),
                      "auto_shrunk_slides": [e.get("index") for e in build_report.get("slides", [])
                                             if any((e.get(k) or {}).get("shrunk") for k in ("title_fit", "body_fit", "subtitle_fit"))],
+                     "native_tables": [e.get("index") for e in build_report.get("slides", [])
+                                       if (e.get("table_placement") or {}).get("mode") == "native_table"],
                      "removed_placeholders": {e.get("index"): e.get("removed_placeholders") for e in build_report.get("slides", []) if e.get("removed_placeholders")}})
     if render_manifest:
         rows.append({"step": "render", "action": "deck rendered to PDF/PNG",
@@ -982,6 +995,49 @@ def cmd_draft(args):
     return spec
 
 
+def cmd_spec_check(args):
+    """Fast lint of slide_spec.json: structure warnings + quote / number verification.
+
+    Lets an agent iterate on the content of the spec (titles, bullets, notes,
+    table_data, evidence) without a full build / render cycle.  Exit code 0 when
+    the spec is valid and every quote / number checks out, 1 otherwise.
+    """
+    workdir = args.workdir
+    spec_path = args.spec or os.path.join(workdir, "slide_spec.json")
+    spec = _read_json(spec_path)
+    if spec is None:
+        print("ERROR: cannot read spec:", spec_path)
+        sys.exit(2)
+    if workdir:
+        _resolve_spec_figures(spec, workdir)
+    v = S.validate_spec(spec)
+    page_texts = []
+    if workdir and os.path.exists(os.path.join(workdir, "paper_text.txt")):
+        page_texts = _read_text(os.path.join(workdir, "paper_text.txt")).split("\f")
+    elif args.input:
+        try:
+            rec = recon(args.input)
+            page_texts = _page_texts_for_verification(workdir or ".", rec)
+        except Exception:
+            page_texts = []
+    content = EV.check_spec_content(spec, page_texts) if page_texts else {"checked": False}
+    ok = bool(v["ok"]) and not content.get("unverified_quotes") and not content.get("unverified_numbers")
+    report = {
+        "spec": spec_path, "ok": ok, "n_slides": len(spec.get("slides") or []),
+        "errors": v["errors"], "warnings": v["warnings"],
+        "content_checked": bool(content.get("checked")),
+        "quotes": content.get("quotes"),
+        "unverified_quotes": content.get("unverified_quotes", []),
+        "unverified_numbers": content.get("unverified_numbers", []),
+        "slides_without_evidence": content.get("slides_without_evidence", []),
+        "native_table_slides": [i for i, sl in enumerate(spec.get("slides") or [], 1) if sl.get("table_data")],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    if not ok:
+        sys.exit(1)
+    return report
+
+
 def cmd_build(args):
     rec = recon(args.input, template=args.template, starting_deck=args.starting_deck)
     os.makedirs(args.workdir, exist_ok=True)
@@ -1049,6 +1105,9 @@ def main(argv=None):
     p = sub.add_parser("recon"); common(p); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_recon)
     p = sub.add_parser("draft"); common(p); p.add_argument("--max-slides", type=int, default=None)
     p.add_argument("--language", default=None); p.set_defaults(fn=cmd_draft)
+    p = sub.add_parser("spec-check"); p.add_argument("--workdir", default="/app/work")
+    p.add_argument("--spec", default=None); p.add_argument("--input", default=None)
+    p.set_defaults(fn=cmd_spec_check)
     p = sub.add_parser("run"); common(p); p.add_argument("--output", default="/app/output")
     p.add_argument("--spec", default=None); p.add_argument("--redraft", action="store_true")
     p.add_argument("--max-slides", type=int, default=None); p.add_argument("--language", default=None)

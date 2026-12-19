@@ -57,6 +57,7 @@ def deck_outline(pptx_path: str) -> dict:
                     break
         texts = [s["text"] for s in shapes if s["text"].strip()]
         pics = [s for s in shapes if s["kind"] == "pic"]
+        tables = [s for s in shapes if s.get("has_table")]
         empty_ph = [s for s in shapes if s["is_placeholder"] and not s["text"].strip() and s["kind"] == "sp"]
         notes = pkg.get_notes(part)
         lay = pkg.layout_for_slide(part)
@@ -68,6 +69,7 @@ def deck_outline(pptx_path: str) -> dict:
         slides.append({
             "index": i, "part": part, "layout": lay_name, "layout_part": lay,
             "title": title, "texts": texts, "n_shapes": len(shapes), "n_pictures": len(pics),
+            "n_tables": len(tables),
             "empty_placeholders": [(s["ph_type"], s["ph_idx"]) for s in empty_ph],
             "notes": notes, "all_text": "\n".join(texts),
         })
@@ -188,17 +190,19 @@ def validate_all(outline: dict, spec: dict | None, evidence_map: dict | None,
     checks.append(_chk("no_empty_placeholders", "no empty placeholder shapes left on slides",
                        not empty_ph, str(empty_ph) if empty_ph else "ok"))
 
-    # figures referenced by spec are pictures in the deck
+    # figures referenced by spec are pictures (or native tables) in the deck
     fig_missing = []
     for sl in spec_slides:
         fig = sl.get("figure") or sl.get("table")
-        if fig and fig.get("png") and not sl.get("figure_missing"):
+        has_td = isinstance(sl.get("table_data"), dict) and bool(sl.get("table_data"))
+        if (fig and fig.get("png") and not sl.get("figure_missing")) or has_td:
             title_key = (sl.get("title") or "").strip().lower()[:40]
-            hit = any(title_key and title_key in (o["title"] or "").lower() and o["n_pictures"] > 0
+            hit = any(title_key and title_key in (o["title"] or "").lower() and
+                      (o["n_pictures"] > 0 or o.get("n_tables", 0) > 0)
                       for o in outline.get("slides", []))
             if not hit:
                 fig_missing.append(sl.get("id") or sl.get("title"))
-    checks.append(_chk("figures_embedded", "every figure/table in the spec is embedded as a picture",
+    checks.append(_chk("figures_embedded", "every figure/table in the spec is embedded as a picture (native table when table_data is given)",
                        not fig_missing, "missing: %s" % fig_missing if fig_missing else "ok"))
 
     # overflow estimates from the build report

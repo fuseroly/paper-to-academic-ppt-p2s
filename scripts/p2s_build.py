@@ -21,7 +21,7 @@ import os
 import re
 
 import p2s_pptx as E
-from p2s_spec import compose_notes_text, clean_ws
+from p2s_spec import compose_notes_text, clean_ws, valid_table_data
 from p2s_pptx import _is_cjk_char
 
 EMU_IN = E.EMU_PER_INCH
@@ -228,7 +228,8 @@ def score_layout(role: str, has_bullets: bool, has_figure: bool, li: dict, cls: 
 def choose_layout(slide_spec: dict, layouts: list[dict]):
     """Pick (layout_info, mode) for a spec slide."""
     role = slide_spec.get("role", "bullets")
-    has_fig = bool((slide_spec.get("figure") or slide_spec.get("table") or {}).get("png"))
+    has_fig = bool((slide_spec.get("figure") or slide_spec.get("table") or {}).get("png")) or \
+        bool(valid_table_data(slide_spec.get("table_data")))
     has_bul = bool(slide_spec.get("bullets"))
     best = None
     for order, li in enumerate(layouts):
@@ -390,10 +391,124 @@ def _place_caption(pkg: E.Pptx, part: str, x: int, y: int, cx: int, cy: int, par
     return pkg.add_textbox(part, x, y, cx, cy, paras, name="FigureCaption", anchor="t")
 
 
+# --------------------------------------------------------------------------
+# Native tables (spec "table_data")
+# --------------------------------------------------------------------------
+TABLE_FONT_STEPS = (16.0, 15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0)
+TABLE_MIN_FONT_PT = 9.0
+
+
+def _table_rows(table_data: dict) -> list[list[str]]:
+    headers = [clean_ws(str(c)) for c in (table_data.get("headers") or [])]
+    rows = [[clean_ws(str(c)) for c in r] for r in (table_data.get("rows") or [])]
+    return [headers] + rows
+
+
+def _text_em(text: str) -> float:
+    return sum(_char_em(ch) for ch in _strip_md(str(text)))
+
+
+def _word_em(text: str) -> float:
+    return max((sum(_char_em(ch) for ch in w) for w in _strip_md(str(text)).split()), default=0.0)
+
+
+def _table_metrics(rows, box_w_emu: int, box_h_emu: int, fs: float) -> dict:
+    """Column widths and row heights (EMU) for a grid rendered at ``fs`` pt.
+
+    A column is never narrower than its widest word at this font size, so
+    renderers do not break words in the middle.  ``too_wide`` is True when
+    those minimum widths do not fit the box at this font size.
+    """
+    nrow, ncol = len(rows), len(rows[0])
+    w_pt, h_pt = box_w_emu / EMU_PT, box_h_emu / EMU_PT
+    want, need = [], []
+    for c in range(ncol):
+        mx = mw = 0.0
+        for r in range(nrow):
+            t = rows[r][c]
+            if not t:
+                continue
+            b = 1.10 if r == 0 else 1.0
+            mx = max(mx, _text_em(t) * b + 1.0)
+            mw = max(mw, _word_em(t) * b)
+        want.append(min(mx, 26.0))
+        need.append(mw * fs + 14.0)
+    tot = sum(want) or 1.0
+    if sum(need) > w_pt + 0.5:
+        return {"col_widths": [], "row_heights": [], "height_pt": float("inf"), "avail_pt": h_pt,
+                "too_wide": True}
+    base = [w_pt * w / tot for w in want]
+    col_pt = [max(base[c], need[c]) for c in range(ncol)]
+    if sum(col_pt) > w_pt:
+        # floors pushed the total over the box: shrink the slack above each floor
+        slack = [col_pt[c] - need[c] for c in range(ncol)]
+        tot_slack = sum(slack)
+        k = (w_pt - sum(need)) / tot_slack if tot_slack > 0 else 0.0
+        col_pt = [need[c] + slack[c] * max(0.0, k) for c in range(ncol)]
+    else:
+        extra = w_pt - sum(col_pt)
+        base_sum = sum(col_pt)
+        col_pt = [c + extra * c / base_sum for c in col_pt]
+    row_pt = []
+    for ri in range(nrow):
+        lines = 1
+        for ci in range(ncol):
+            t = rows[ri][ci]
+            if t:
+                lines = max(lines, _wrap_count(t, fs, max(18.0, col_pt[ci] - 14.0),
+                                               bold_factor=1.10 if ri == 0 else 1.0))
+        row_pt.append(lines * fs * 1.22 + 7.0)
+    return {"col_widths": [int(round(c * EMU_PT)) for c in col_pt],
+            "row_heights": [int(round(r * EMU_PT)) for r in row_pt],
+            "height_pt": sum(row_pt), "avail_pt": h_pt, "too_wide": False}
+
+
+def plan_table(rows, box_w_emu: int, box_h_emu: int, font_steps=TABLE_FONT_STEPS, force_last=False):
+    """Pick the largest font size at which the native table fits the box; None if it never does."""
+    if not rows or len(rows) < 2 or len(rows[0]) < 2:
+        return None
+    ncol = len(rows[0])
+    if box_w_emu / EMU_PT < 100 or box_h_emu / EMU_PT < 36:
+        return None
+    for k, fs in enumerate(font_steps):
+        m = _table_metrics(rows, box_w_emu, box_h_emu, fs)
+        if m["too_wide"]:
+            continue
+        if m["height_pt"] <= m["avail_pt"] - 2.0 or (force_last and k == len(font_steps) - 1):
+            return {"font_pt": fs, "col_widths": m["col_widths"], "row_heights": m["row_heights"],
+                    "n_rows": len(rows), "n_cols": ncol, "height_pt": round(m["height_pt"], 1)}
+    return None
+
+
+def _place_graphic(pkg: E.Pptx, part: str, box, fig, table_data, can_table: bool, has_fig: bool,
+                   name: str = "Figure", ph_attrs=None, descr: str = "") -> tuple:
+    """Place a native table when ``table_data`` fits the box, else the cropped picture."""
+    x, y, cx, cy = box
+    if can_table:
+        rows = _table_rows(table_data)
+        plan = plan_table(rows, cx, cy)
+        fits = plan is not None
+        if plan is None and not has_fig:
+            plan = plan_table(rows, cx, cy, font_steps=(TABLE_MIN_FONT_PT,), force_last=True)
+        if plan is not None:
+            h = sum(plan["row_heights"])
+            sid = pkg.add_table(part, x, y, cx, h, rows, font_pt=plan["font_pt"], header=True, name="Table",
+                                col_widths=plan["col_widths"], row_heights=plan["row_heights"])
+            pl = {"mode": "native_table", "rows": plan["n_rows"], "cols": plan["n_cols"],
+                  "font_pt": plan["font_pt"], "fits": fits}
+            return sid, (x, y, cx, h), pl
+    if has_fig:
+        sid, actual = pkg.add_picture(part, fig["png"], x, y, cx, cy, name=name, ph_attrs=ph_attrs, descr=descr)
+        return sid, actual, {"mode": "picture"}
+    return None, None, {"mode": "none"}
+
+
 def _fill_figure(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, used: set,
                  report: dict, opts: dict):
     role = slide_spec.get("role")
     fig = slide_spec.get("figure") or slide_spec.get("table")
+    table_data = slide_spec.get("table_data")
+    can_table = bool(table_data) and valid_table_data(table_data) and (role == "table" or bool(slide_spec.get("table")))
     shapes = pkg.slide_shapes(part)
     bodies = sorted([s for s in shapes if s["is_placeholder"] and s["ph_type"] in CONTENT_TYPES],
                     key=lambda s: (str(s["ph_idx"] or "0"), s["id"]))
@@ -401,18 +516,20 @@ def _fill_figure(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, 
     title_text = clean_ws(slide_spec.get("title", ""))
     bullets = slide_spec.get("bullets") or []
     has_fig = bool(fig and fig.get("png") and os.path.exists(fig["png"]))
-    if not has_fig:
+    has_graphic = has_fig or can_table
+    if not has_graphic:
         report.setdefault("warnings", []).append(
             "figure image unavailable for this slide: %s" % (slide_spec.get("figure_missing") or "no png"))
     label = (fig or {}).get("label", "")
     caption = (fig or {}).get("caption", "")
     credit = (fig or {}).get("credit", "")
-    show_caption = slide_spec.get("caption_on_slide", True) and opts.get("captions", True)
+    show_caption = bool(slide_spec.get("caption_on_slide", True) and opts.get("captions", True)
+                        and (caption or label))
 
     # ---------------- bullet column -------------------------------------
     bullet_shape = bodies[0] if bodies else None
     if bullets and bullet_shape is not None:
-        if mode == "single" and has_fig:
+        if mode == "single" and has_graphic:
             # single content area: shrink the bullet column to the left 42%
             g = resolve_geom(pkg, part, li, bullet_shape)
             x, y, cx, cy = g
@@ -434,13 +551,13 @@ def _fill_figure(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, 
         report["body_font_pt"] = meta["font_pt"]
         report["body_fit"] = meta
 
-    if not has_fig:
+    if not has_graphic:
         # text-only fallback: leave the caption as a note in the report
         if caption:
             report.setdefault("warnings", []).append("caption kept in evidence map only: " + caption[:120])
         return
 
-    # ---------------- picture placement ---------------------------------
+    # ---------------- picture / table placement -------------------------
     w, h = pkg.slide_size()
     if mode == "pic_caption" and pics:
         # layout has a picture placeholder: fill it and put the caption in a text placeholder
@@ -452,10 +569,14 @@ def _fill_figure(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, 
         attrs = _ph_attrs_of(pkg, part, pshape["id"])
         pkg.remove_shape(part, pshape["id"])
         used.discard(pshape["id"])
-        sid, actual = pkg.add_picture(part, fig["png"], *box, name="Figure", ph_attrs=attrs,
-                                      descr="%s %s" % (label, caption[:120]))
+        sid, actual, placement = _place_graphic(pkg, part, box, fig, table_data, can_table, has_fig,
+                                                name="Figure", ph_attrs=attrs,
+                                                descr="%s %s" % (label, caption[:120]))
         used.add(sid)
-        report["figure_placement"] = {"mode": "pic_placeholder", "geom": actual}
+        report["figure_placement"] = {
+            "mode": "native_table" if placement["mode"] == "native_table" else "pic_placeholder", "geom": actual}
+        if placement["mode"] == "native_table":
+            report["table_placement"] = placement
         cap_body = None
         if show_caption and bodies and not bullets:
             cap_body = bodies[-1]
@@ -498,10 +619,15 @@ def _fill_figure(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, 
         x, y, cx, cy = g
         cap_h = int(0.95 * EMU_IN) if show_caption else 0
         box = (x, y, cx, cy - cap_h)
-        sid, actual = pkg.add_picture(part, fig["png"], *box, name="Figure", ph_attrs=attrs,
-                                      descr="%s %s" % (label, caption[:120]))
+        sid, actual, placement = _place_graphic(pkg, part, box, fig, table_data, can_table, has_fig,
+                                                name="Figure", ph_attrs=attrs,
+                                                descr="%s %s" % (label, caption[:120]))
         used.add(sid)
-        report["figure_placement"] = {"mode": mode, "geom": actual}
+        if placement["mode"] == "native_table":
+            report["figure_placement"] = {"mode": "native_table", "geom": actual}
+            report["table_placement"] = placement
+        else:
+            report["figure_placement"] = {"mode": mode, "geom": actual}
         if show_caption:
             cg = (x, y + cy - cap_h, cx, cap_h)
             _place_caption(pkg, part, *cg, _caption_paragraphs(label, caption, credit), used)
@@ -523,7 +649,8 @@ def fill_slide(pkg: E.Pptx, part: str, li: dict, slide_spec: dict, mode: str, re
         if bodies:
             _fill_bullets(pkg, part, li, slide_spec, bodies[0], used, report)
     elif role not in ("title", "section"):
-        if slide_spec.get("figure") or slide_spec.get("table") or role in ("figure", "table"):
+        if slide_spec.get("figure") or slide_spec.get("table") or role in ("figure", "table") \
+                or slide_spec.get("table_data"):
             _fill_figure(pkg, part, li, slide_spec, mode, used, report, opts)
         elif slide_spec.get("bullets"):
             shapes = pkg.slide_shapes(part)

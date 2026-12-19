@@ -7,8 +7,8 @@ The skill is a deterministic pipeline driven by one CLI (`scripts/p2s.py`).
 /input (case.json, task.md, materials/)
    |
    v  recon      classify paper / template / starting deck, parse constraints
-   v  analyze    PDF text + headings + captions + figure crops   -> WORK/paper_structure.json, WORK/figures/
-   v  draft      deterministic slide spec + evidence + notes      -> WORK/slide_spec.json
+   v  analyze    PDF text + headings + captions + crops + table grids -> WORK/paper_structure.json, WORK/figures/
+   v  draft      deterministic slide spec + evidence + content notes   -> WORK/slide_spec.json  [spec-check lints it]
    v  build      fill template / adapt starting deck              -> OUT/deck.pptx, build_report.json
    v  render     PDF + one PNG per slide + geometry audit         -> OUT/deck.pdf, OUT/previews/, render_manifest.json
    v  evidence   quote + number verification                      -> OUT/evidence_map.json/.md
@@ -64,6 +64,15 @@ The skill is a deterministic pipeline driven by one CLI (`scripts/p2s.py`).
   the page is rendered to PNG (pypdfium2 -> pdftoppm -> PyMuPDF -> ghostscript)
   and cropped with PIL (fallbacks: PyMuPDF clip, pypdfium2 crop). Captions are
   excluded from the crop. Crops go to `WORK/figures/fig_2.png`, `tab_1.png`, ...
+* Table grids (optional accelerator, PyMuPDF only): `page.find_tables()` is
+  asked for the ruled table overlapping each table crop; the result is
+  normalised (`normalize_table_rows`: rectangular, 2-8 columns, 2-17 rows
+  with header, cells <= 80 chars, >= 60% filled, header reasonably filled)
+  and every number in the cells must occur in the paper text. A grid that
+  passes is attached to the crop record as `table_data` and ends up in the
+  slide spec; tables without ruling lines (or without PyMuPDF) simply stay
+  cropped images. `spec-check`/`run` re-verify the numbers like any other
+  slide number.
 
 ## Stage 3 - draft
 
@@ -80,10 +89,24 @@ discussion, limitations, conclusion. If `exact_slides` requires more slides a
 fewer, later sections are dropped in reverse priority order.
 
 Every slide gets:
-* `evidence`: list of `{type, ref, page, section, quote}` - the exact paper
-  sentence(s) behind the bullets and the figure/table/section locator;
-* `notes`: `{say, transition, qa, evidence}` - transition is filled from the
-  next slide's title after the order is final; the last slide closes the talk.
+* `evidence`: list of `{type, ref, page, section, quote, kind, confidence,
+  supports, caveat}` - the exact paper sentence(s) behind the bullets, the
+  figure/table/section locator, and the semantic fields: `kind`
+  (`figure`/`table`/`abstract`/`text`), `supports` (the claim or bullet it
+  backs), `confidence` (`high` by default; `medium` for the schematic
+  figure), `caveat` (the caption's statistics or conditions);
+* `notes`: `{say, transition, qa, evidence}` built from the slide's own
+  content (`p2s_spec._notes_for`): `say` names the claim, the key
+  number+unit expressions found in the title and bullets (or the no-quantity
+  variant), and the caption's statistic/condition as a caveat; a schematic
+  is described as a schematic, not data. `qa` is built from the caption
+  (`caption_parts`: first sentence = what is shown, trailing statistics
+  sentences / "(mean, n = 4)"-type parentheses = how solid), with a general
+  fallback. Transition is filled from the next slide's title after the order
+  is final; the last slide closes the talk. Notes never copy the title or a
+  bullet verbatim.
+* a table slide whose crop record carries a detected grid also gets
+  `table_data = {headers, rows, source}` (see `analyze`).
 
 Drafted titles pass through `p2s_spec.hygiene_title` (the paper title on the
 title slide is kept literally): sentence-initial connectives ("However,",
@@ -102,10 +125,13 @@ handling, overflow shrinking, notes and starting-deck adaptation.
 `build_report.json` records for each slide: index, id, role, title, action
 (`adapted` / `added`), layout, layout part, mode (`title`, `section`,
 `pic_caption`, `two_col`, `single`), font_pt, shrunk, fits, warnings,
-removed_placeholders, notes_chars; plus `template_preserved` (layouts, masters,
-slide size, theme fonts), `ea_font` / `ea_font_source` / `ea_font_runs_fixed`
-(CJK typeface: theme EA font -> installed CJK font -> warning) and global
-warnings/errors.
+removed_placeholders, notes_chars, `figure_placement` and - for native
+tables - `table_placement` (`mode: native_table`, `rows`, `cols`, `font_pt`,
+`fits`; `mode: picture` when the cropped image was used instead); plus
+`template_preserved` (layouts, masters, slide size, theme fonts), `ea_font` /
+`ea_font_source` / `ea_font_runs_fixed` (CJK typeface: theme EA font ->
+installed CJK font -> warning) and global warnings/errors. The change-log
+`build` row lists `native_tables` (slide indices built as native tables).
 
 ## Stage 5 - render
 
@@ -155,13 +181,28 @@ drawn by the master/layout itself (footer) is whitelisted via the layout text.
 exact file names requested, writes `contract_check.json`, and assembles
 `result.json`. See `case_interface.md`.
 
-## Refinement loop
+## Content-pass loop (agent refinement)
 
-1. `python3 scripts/p2s.py draft --input /input --workdir /app/work`
-2. open `/app/work/slide_spec.json`, improve titles (claim-style), trim or
-   merge bullets, reorder slides, adjust `figure`/`table` attachments and
-   `notes`.
-3. `python3 scripts/p2s.py run --input /input --output /app/output --workdir /app/work --spec /app/work/slide_spec.json`
-4. read `/app/output/self_check.md` and `/app/output/evidence_map.md`; any
-   `UNVERIFIED` quote or `numbers not found in paper` entry is either fixed in
-   the spec or kept and reported in `uncertainties.json`.
+Rules for the editor: `authoring_rules.md`.
+
+1. `python3 scripts/p2s.py run --input /input --output /app/output --workdir /app/work`
+   (or `draft`) produces `WORK/slide_spec.json`; `WORK/paper_text.txt` holds
+   the extracted paper text page by page (`\f` separated).
+2. Edit `slide_spec.json`: claim headlines, fewer/tighter bullets, rewritten
+   `notes`, `table_data` for a small table, `evidence` semantic fields,
+   slide order.
+3. `python3 scripts/p2s.py spec-check --workdir /app/work` - no build, no
+   render: runs `validate_spec` plus quote and number verification (table
+   cells included) and prints JSON (`ok`, `errors`, `warnings`,
+   `unverified_quotes`, `unverified_numbers`, `slides_without_evidence`,
+   `native_table_slides`). Exit code 0 = clean, 1 = fix and repeat.
+4. `python3 scripts/p2s.py run --input /input --output /app/output --workdir /app/work --spec /app/work/slide_spec.json`
+   rebuilds, renders, re-verifies evidence and validates. When
+   `WORK/paper_text.txt` does not exist yet (no prior run), pass
+   `--input DIR` (and `--spec` if the spec is not at `WORK/slide_spec.json`)
+   so `spec-check` extracts the paper itself for verification.
+5. Read `OUT/self_check.md` and `OUT/evidence_map.md`; any `UNVERIFIED`
+   quote or `numbers not found in paper` entry is fixed in the spec (a
+   `run` with unverified items ends `partial`: `evidence_quotes_verified` /
+   `numbers_traceable_to_paper` fail and the items are in
+   `uncertainties.json`).

@@ -1266,7 +1266,7 @@ class Pptx:
                 "ph_type": ph.get("type", "obj") if ph is not None else None,
                 "ph_idx": ph.get("idx") if ph is not None else None,
                 "is_placeholder": ph is not None,
-                "text": _shape_text(el) if tag == "sp" else "",
+                "text": _shape_text(el) if tag in ("sp", "graphicFrame") else "",
                 "geom": _shape_xfrm(el),
                 "has_image": tag == "pic",
                 "has_table": tag == "graphicFrame" and el.find(".//" + A("tbl")) is not None,
@@ -1543,8 +1543,15 @@ class Pptx:
 
     def add_table(self, slide_part: str, x: int, y: int, cx: int, cy: int,
                   rows: list[list[str]], font_pt: float = 12.0,
-                  header: bool = True, name: str = "Table") -> int:
-        """Add an editable PowerPoint table (a:tbl); returns the new shape id."""
+                  header: bool = True, name: str = "Table",
+                  col_widths: list[int] | None = None,
+                  row_heights: list[int] | None = None) -> int:
+        """Add an editable PowerPoint table (a:tbl); returns the new shape id.
+
+        Header row: theme accent1 fill, bold white text, centred. Body rows:
+        thin gray borders, subtle banding. ``col_widths`` / ``row_heights`` (EMU)
+        override the equal split when given.
+        """
         rows = [[("" if c is None else str(c)) for c in r] for r in rows if r]
         if not rows:
             raise PptxError("empty table")
@@ -1568,28 +1575,47 @@ class Pptx:
         graphic = ET.SubElement(gf, A("graphic"))
         gd = ET.SubElement(graphic, A("graphicData"), {"uri": "http://schemas.openxmlformats.org/drawingml/2006/table"})
         tbl = ET.SubElement(gd, A("tbl"))
-        ET.SubElement(tbl, A("tblPr"), {"firstRow": "1" if header else "0", "bandRow": "1"})
+        tbl_pr = ET.SubElement(tbl, A("tblPr"), {"firstRow": "1" if header else "0", "bandRow": "1"})
+        ET.SubElement(tbl_pr, A("tableStyleId")).text = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"
         grid = ET.SubElement(tbl, A("tblGrid"))
-        col_w = int(cx) // ncol
-        for _ in range(ncol):
-            ET.SubElement(grid, A("gridCol"), {"w": str(col_w)})
-        row_h = int(cy) // nrow
+        widths = [max(1, int(w)) for w in col_widths] if col_widths and len(col_widths) == ncol \
+            else [int(cx) // ncol] * ncol
+        for w in widths:
+            ET.SubElement(grid, A("gridCol"), {"w": str(w)})
+        heights = [max(1, int(h)) for h in row_heights] if row_heights and len(row_heights) == nrow \
+            else [int(cy) // nrow] * nrow
         for ri, row in enumerate(rows):
-            tr = ET.SubElement(tbl, A("tr"), {"h": str(row_h)})
-            for ci, cell in enumerate(row):
+            tr = ET.SubElement(tbl, A("tr"), {"h": str(heights[ri])})
+            is_head = header and ri == 0
+            for cell in row:
                 tc = ET.SubElement(tr, A("tc"))
                 tx = ET.SubElement(tc, A("txBody"))
                 ET.SubElement(tx, A("bodyPr"))
                 ET.SubElement(tx, A("lstStyle"))
                 for line in str(cell).split("\n"):
                     p = ET.SubElement(tx, A("p"))
+                    if is_head:
+                        ET.SubElement(p, A("pPr"), {"algn": "ctr"})
                     r = ET.SubElement(p, A("r"))
                     rpr = ET.SubElement(r, A("rPr"), {"lang": "en-US",
                                                       "sz": str(int(round(font_pt * 100)))})
-                    if header and ri == 0:
+                    if is_head:
                         rpr.set("b", "1")
+                        sf = ET.SubElement(rpr, A("solidFill"))
+                        ET.SubElement(sf, A("srgbClr"), {"val": "FFFFFF"})
                     ET.SubElement(r, A("t")).text = line
-                ET.SubElement(tc, A("tcPr"), {"anchor": "ctr"})
+                tc_pr = ET.SubElement(tc, A("tcPr"), {"anchor": "ctr"})
+                for side in ("lnL", "lnR", "lnT", "lnB"):
+                    ln = ET.SubElement(tc_pr, A(side), {"w": "12700", "cap": "flat", "cmpd": "sng", "algn": "ctr"})
+                    sf = ET.SubElement(ln, A("solidFill"))
+                    ET.SubElement(sf, A("srgbClr"), {"val": "BFC9D4"})
+                    ET.SubElement(ln, A("prstDash"), {"val": "solid"})
+                if is_head:
+                    sf = ET.SubElement(tc_pr, A("solidFill"))
+                    ET.SubElement(sf, A("schemeClr"), {"val": "accent1"})
+                elif ri % 2 == 0:
+                    sf = ET.SubElement(tc_pr, A("solidFill"))
+                    ET.SubElement(sf, A("srgbClr"), {"val": "F3F6FA"})
         for i, ch in enumerate(list(sp_tree)):
             if _local(ch.tag) == "extLst":
                 sp_tree.insert(i, gf)
@@ -1783,11 +1809,22 @@ def _shape_xfrm(el: ET.Element) -> tuple[int, int, int, int] | None:
 
 def _shape_text(el: ET.Element) -> str:
     tx = el.find(P("txBody"))
-    if tx is None:
+    if tx is not None:
+        lines = []
+        for p in tx.findall(A("p")):
+            lines.append("".join(t.text or "" for t in p.iter(A("t"))))
+        return "\n".join(lines)
+    tbl = el.find(".//" + A("tbl"))
+    if tbl is None:
         return ""
     lines = []
-    for p in tx.findall(A("p")):
-        lines.append("".join(t.text or "" for t in p.iter(A("t"))))
+    for tr in tbl.findall(A("tr")):
+        cells = []
+        for tc in tr.findall(A("tc")):
+            cells.append(" ".join("".join(t.text or "" for t in p.iter(A("t"))).strip()
+                                  for p in tc.iter(A("p"))).strip())
+        if any(cells):
+            lines.append(" | ".join(cells))
     return "\n".join(lines)
 
 

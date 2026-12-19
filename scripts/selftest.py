@@ -820,6 +820,299 @@ def test_geometry_validation_checks():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# --------------------------------------------------------------------------
+# P1: content-bearing notes / evidence semantic fields / native tables /
+# agent content-pass loop (spec-check)
+# --------------------------------------------------------------------------
+def _p1_structure():
+    return {
+        "title": "Synthetic biochar field trial",
+        "authors": ["A. Author"],
+        "abstract": "Biochar may reduce cadmium in rice. We tested four rates.",
+        "keywords": [], "references_present": False, "n_pages": 2, "n_chars": 900, "backend": "test",
+        "sections": [
+            {"heading": "1. Introduction", "level": 1, "page": 1,
+             "text": "Cadmium is a heavy metal. However, the effect of biochar remains unclear. "
+                     "We hypothesised that biochar would lower grain Cd."},
+            {"heading": "2. Methods", "level": 1, "page": 1,
+             "text": "The experiment used a randomised complete block design with four treatments and four replicates."},
+            {"heading": "3. Results", "level": 1, "page": 2, "text": ""},
+            {"heading": "3.1 Grain Cd concentration", "level": 2, "page": 2,
+             "text": "Grain Cd decreased from 0.21 mg/kg in the control to 0.115 mg/kg at 20 t/ha (Fig. 1). "
+                     "The reduction was 45% relative to the control."},
+            {"heading": "3.2 Soil pH", "level": 2, "page": 2,
+             "text": "Soil pH rose from 5.4 to 6.6 (Table 1)."},
+            {"heading": "4. Conclusions", "level": 1, "page": 2,
+             "text": "Biochar lowered grain Cd without reducing yield."},
+        ],
+        "captions": [
+            {"kind": "figure", "label": "Fig. S1", "number": "S1", "page": 1, "bbox": None,
+             "caption": "Fig. S1. Schematic of the field design (not to scale). It is a schematic and not experimental data."},
+            {"kind": "figure", "label": "Fig. 1", "number": "1", "page": 2, "bbox": None,
+             "caption": "Fig. 1. Grain Cd (mg/kg) in the first season. Bars are means of four replicates and error bars show SD."},
+            {"kind": "table", "label": "Table 1", "number": "1", "page": 2, "bbox": None,
+             "caption": "Table 1. Soil pH at harvest in the first season (mean, n = 4)."},
+        ],
+        "crops": [],
+    }
+
+
+def test_notes_content():
+    st = _p1_structure()
+    crops = [{"kind": c["kind"], "label": c["label"], "number": c["number"], "page": c["page"],
+              "caption": c["caption"], "png": "figs/%s.png" % c["number"]} for c in st["captions"]]
+    spec = S.draft_spec(st, crops, {"duration_minutes": 10, "max_slides": 12, "language": "en"},
+                        "p1", paper_path="paper.pdf")
+    fig = [s for s in spec["slides"] if s["role"] == "figure" and s.get("figure", {}).get("label") == "Fig. 1"][0]
+    say = fig["notes"]["say"]
+    assert say.startswith("Lead with the claim: Grain Cd decreased from 0.21 mg/kg"), say
+    assert "0.21 mg/kg" in say and "0.115 mg/kg" in say and "20 t/ha" in say, say
+    assert "State the caveat: Bars are means of four replicates and error bars show SD." in say, say
+    assert fig["notes"]["qa"][0] == "What exactly does Fig. 1 plot? Grain Cd (mg/kg) in the first season", fig["notes"]["qa"]
+    assert fig["notes"]["qa"][1] == "How solid is the comparison? Bars are means of four replicates and error bars show SD", fig["notes"]["qa"]
+    tab = [s for s in spec["slides"] if s["role"] == "table"][0]
+    tsay = tab["notes"]["say"]
+    assert "Point to Table 1" in tsay and "5.4" in tsay and "6.6" in tsay, tsay
+    assert "State the caveat: (mean, n = 4)." in tsay, tsay
+    assert tab["notes"]["qa"][0] == "What exactly does Table 1 report? Soil pH at harvest in the first season", tab["notes"]["qa"]
+    assert tab["notes"]["qa"][1] == "How solid is the comparison? (mean, n = 4)", tab["notes"]["qa"]
+    sch = [s for s in spec["slides"] if s["role"] == "figure" and s.get("figure", {}).get("label") == "Fig. S1"][0]
+    assert "use the schematic only to explain the design - it is not experimental data" in sch["notes"]["say"], sch["notes"]
+    assert any(q.startswith("Is this experimental data?") for q in sch["notes"]["qa"]), sch["notes"]["qa"]
+    for sl in spec["slides"]:
+        n = sl.get("notes")
+        if isinstance(n, dict) and n.get("say"):
+            assert n["say"].strip() != (sl.get("title") or "").strip()
+    # caption parts / key quantities helpers
+    assert S.caption_parts("Table 1. Soil pH at harvest (mean, n = 4).") == ("Soil pH at harvest", "(mean, n = 4)")
+    shown, stats = S.caption_parts("Fig. 2. Grain Cd (mg/kg, dry weight) in season one. Bars are means of four replicates.")
+    assert shown == "Grain Cd (mg/kg, dry weight) in season one" and stats == "Bars are means of four replicates", (shown, stats)
+    q = S.key_quantities(["Yield rose from 10 t/ha to 14 t/ha at 40% (p = 0.41), 5 and 10 kg/ha; 1000-grain weight"])
+    assert q == ["10 t/ha", "14 t/ha", "40%", "0.41", "10 kg/ha"], q
+    # Chinese notes
+    specz = S.draft_spec(_zh_structure(), [], {"audience": "\u7814\u7a76\u751f\u7ec4\u4f1a", "duration_minutes": 6,
+                                               "max_slides": 8, "language": "zh"},
+                         "zh", paper_path="p.pdf", language="zh")
+    zfig = [s for s in specz["slides"] if s["role"] == "figure"][0]
+    zsay = zfig["notes"]["say"]
+    assert zsay.startswith("\u672c\u9875\u7ed3\u8bba\uff1a") and "\u6307\u5411\u56fe1" in zsay, zsay
+    assert any(q.startswith("\u56fe1 \u5177\u4f53\u5c55\u793a\u4e86\u4ec0\u4e48\uff1f") for q in zfig["notes"]["qa"]), zfig["notes"]["qa"]
+    zn = S._notes_for("figure", "\u9ad8\u5242\u91cf\u751f\u7269\u70ad\u4f7f\u7c73\u7c92\u9549\u964d\u4f4e38%",
+                      "\u56fe2. \u7c73\u7c92\u9549\u542b\u91cf\uff08mg/kg\uff09\u3002\u8bef\u5dee\u7ebf\u4e3a\u6807\u51c6\u5dee\u3002", lang="zh",
+                      bullets=[{"text": "\u4f4e\u5242\u91cf\u5904\u7406\u7684\u964d\u5e45\u4e3a12%"}], label="\u56fe2")
+    assert zn["say"] == ("\u672c\u9875\u7ed3\u8bba\uff1a\u9ad8\u5242\u91cf\u751f\u7269\u70ad\u4f7f\u7c73\u7c92\u9549\u964d\u4f4e38%\u3002"
+                         "\u6307\u5411\u56fe2\uff0c\u7528\u5173\u952e\u6570\u5b57\u628a\u7ed3\u8bba\u8bb2\u5b9e\uff1a38%\u300112%\u3002"
+                         "\u6ce8\u610f\u8bf4\u660e\uff1a\u8bef\u5dee\u7ebf\u4e3a\u6807\u51c6\u5dee\u3002"), zn["say"]
+    assert zn["qa"][1] == "\u8fd9\u4e2a\u6bd4\u8f83\u53ef\u9760\u5417\uff1f\u8bef\u5dee\u7ebf\u4e3a\u6807\u51c6\u5dee", zn["qa"]
+    zmot = [s for s in specz["slides"] if s.get("subtitle_role") == "motivation"][0]
+    assert zmot["notes"]["say"].startswith("\u5148\u7528\u80cc\u666f\u94fa\u57ab\u95ee\u9898\uff1a\u9549\u662f\u4e00\u79cd\u91cd\u91d1\u5c5e\u6c61\u67d3\u7269\u3002"), zmot["notes"]["say"]
+
+
+def test_evidence_semantic_fields():
+    pages = ["1. Introduction\nCadmium is a heavy metal. However, the effect of biochar remains unclear.",
+             "3. Results\nGrain Cd decreased from 0.21 mg/kg in the control to 0.115 mg/kg at 20 t/ha (Fig. 1). "
+             "Soil pH rose from 5.4 to 6.6 (Table 1)."]
+    spec = {"case_id": "ev", "slides": [
+        {"id": "S01", "role": "table", "title": "Soil pH rose with biochar",
+         "bullets": [{"text": "pH rose from 5.4 to 6.6", "level": 0}],
+         "table_data": {"headers": ["Treatment", "pH"], "rows": [["Control", "5.4"], ["Biochar", "6.6"]]},
+         "evidence": [
+             {"type": "figure", "ref": "Fig. 1", "page": 2, "kind": "figure", "confidence": "high",
+              "supports": "Soil pH rose with biochar", "caveat": "Bars are means of four replicates",
+              "quote": "Grain Cd decreased from 0.21 mg/kg in the control to 0.115 mg/kg at 20 t/ha (Fig. 1)."},
+             {"type": "section", "ref": "1. Introduction", "page": 1, "quote": "Cadmium is a heavy metal."},
+             {"type": "section", "ref": "3. Results", "page": 2, "quote": "This sentence is not in the paper at all."},
+         ]},
+        {"id": "S02", "role": "table", "title": "Invented table value",
+         "table_data": {"headers": ["Treatment", "pH"], "rows": [["Control", "9.9"]]},
+         "evidence": [{"type": "section", "ref": "3. Results", "page": 2, "quote": "Grain Cd decreased from 0.21 mg/kg"}]},
+    ]}
+    em = EV.build_evidence_map(spec, {"captions": [{"label": "Fig. 1", "number": "1", "page": 2, "caption": "Fig. 1. x"}],
+                                      "sections": [{"heading": "1. Introduction"}, {"heading": "3. Results"}]}, pages)
+    e = em["slides"][0]["evidence"]
+    assert e[0]["kind"] == "figure" and e[0]["confidence"] == "high" and e[0]["supports"] == "Soil pH rose with biochar", e[0]
+    assert e[0]["caveat"] == "Bars are means of four replicates"
+    assert e[1]["kind"] == "text" and e[1]["confidence"] == "high", e[1]
+    assert e[2]["confidence"] == "low" and not e[2]["verified"], e[2]
+    assert "9.9" in [x["value"] for x in em["slides"][1]["unverified_numbers"]], em["slides"][1]["unverified_numbers"]
+    assert "5.4" in [x["value"] for x in em["slides"][0]["numbers_on_slide"]], em["slides"][0]["numbers_on_slide"]
+    md = EV.evidence_map_markdown(em, spec)
+    assert "confidence=high" in md and "supports: Soil pH rose with biochar" in md and "caveat: Bars are means" in md
+    assert "9.9" in EV.slide_text(spec["slides"][1])          # table cells feed the number check
+    chk = EV.check_spec_content(spec, pages)
+    assert len(chk["unverified_quotes"]) == 1 and chk["quotes"]["quotes"] == 4, chk
+    assert [(x["slide"], x["value"]) for x in chk["unverified_numbers"]] == [(2, "9.9")], chk["unverified_numbers"]
+
+
+def test_validate_spec_warnings():
+    spec = {"max_slides": 5, "slides": [
+        {"role": "title", "title": "Paper", "notes": {"say": "Open the talk.", "qa": []},
+         "evidence": [{"type": "section", "ref": "Title", "page": 1, "quote": "Paper"}]},
+        {"role": "bullets", "title": "Biochar raised soil pH",
+         "bullets": [{"text": "pH rose from 5.4 to 6.6", "level": 0}],
+         "notes": {"say": "Biochar raised soil pH", "qa": []},
+         "evidence": [{"type": "section", "ref": "3. Results", "page": 2, "quote": "x"}]},
+        {"role": "table", "title": "Soil pH by treatment", "bullets": [],
+         "table_data": {"headers": ["Treatment", "pH"], "rows": [["Control", "5.4"], ["Biochar", "6.6"]]},
+         "notes": {"say": "", "qa": []},
+         "evidence": [{"type": "table", "ref": "Table 1", "page": 2, "quote": ""}]},
+        {"role": "table", "title": "Broken table grid", "bullets": [],
+         "table_data": {"headers": ["A", "B", "C"], "rows": [["1", "2"]]},
+         "notes": {"say": "Explain the broken grid.", "qa": []},
+         "evidence": [{"type": "table", "ref": "Table 2", "page": 2, "quote": ""}]},
+    ]}
+    v = S.validate_spec(spec)
+    assert v["ok"], v["errors"]
+    w = " | ".join(v["warnings"])
+    assert "slide 2 notes.say repeats the slide title verbatim" in w, v["warnings"]
+    assert "slide 3 notes have no 'say' text" in w, v["warnings"]
+    assert "slide 4 table_data is not a rectangular headers/rows grid" in w, v["warnings"]
+    assert "slide 3 is a table slide without a figure image" not in w, v["warnings"]  # native table, not a missing image
+
+
+def test_native_table_build():
+    spec = {
+        "schema_version": "p2s-slide-spec/v1", "case_id": "tbl", "language": "en", "deck_title": "T",
+        "max_slides": 4, "slides": [
+            {"id": "S01", "role": "title", "title": "A synthetic paper title", "subtitle": [{"text": "A. Author", "size": 20}],
+             "bullets": [], "notes": {"say": "Open the talk and name the paper.", "transition": "Next.", "qa": []},
+             "evidence": [{"type": "section", "ref": "Title", "page": 1, "quote": "A synthetic paper title"}]},
+            {"id": "S02", "role": "table", "title": "Biochar raised soil pH in a dose-dependent manner",
+             "bullets": [{"text": "pH rose from 5.4 in the control to 6.6 at 20 t/ha", "level": 0}],
+             "table": {"label": "Table 1", "png": None, "caption": "Table 1. Soil pH at harvest (mean, n = 4).",
+                       "page": 2, "credit": "Table 1, p. 2"},
+             "table_data": {"headers": ["Treatment", "pH", "CaCl2-Cd (mg/kg)", "Organic C (g/kg)"],
+                            "rows": [["Control", "5.4", "0.140", "18.2"], ["Biochar 5 t/ha", "5.8", "0.118", "20.1"],
+                                     ["Biochar 20 t/ha", "6.6", "0.073", "25.9"]]},
+             "caption_on_slide": True,
+             "notes": {"say": "Point to Table 1 and quote the decisive pH values 5.4 and 6.6.", "transition": "", "qa": []},
+             "evidence": [{"type": "table", "ref": "Table 1", "page": 2, "quote": "Table 1. Soil pH at harvest (mean, n = 4)."}]},
+        ]}
+    d = _tmp()
+    try:
+        out = os.path.join(d, "deck.pptx")
+        rep = B.build_deck(spec, out)
+        assert not rep["errors"], rep["errors"]
+        tp = rep["slides"][1].get("table_placement") or {}
+        assert tp.get("mode") == "native_table" and tp.get("rows") == 4 and tp.get("cols") == 4, tp
+        assert tp.get("font_pt", 0) >= B.TABLE_MIN_FONT_PT, tp
+        outline = V.deck_outline(out)
+        s2 = outline["slides"][1]
+        assert s2["n_tables"] == 1 and s2["n_pictures"] == 0, (s2["n_tables"], s2["n_pictures"])
+        assert any("Treatment | pH | CaCl2-Cd (mg/kg)" in t for t in s2["texts"]), s2["texts"]
+        val = V.validate_all(outline, spec, None, None, rep, {"max_slides": 4}, None, None)
+        assert val["n_failed"] == 0, [c for c in val["checks"] if c["ok"] is False]
+        pkg = E.Pptx.open(out)
+        tbl = pkg.tree(pkg.slide_parts()[1]).find(".//" + E.A("tbl"))
+        assert tbl is not None and len(tbl.findall(E.A("tr"))) == 4
+        assert tbl.find(".//" + E.A("tableStyleId")) is not None
+        try:
+            from pptx import Presentation
+            prs = Presentation(out)
+            assert any(getattr(sh, "has_table", False) for sh in prs.slides[1].shapes)
+        except ImportError:
+            pass
+        # invalid table_data (rows off the grid) -> falls back to the cropped image when a PNG exists
+        png = os.path.join(d, "t.png")
+        _make_png(png, 80, 60)
+        spec2 = json.loads(json.dumps(spec))
+        spec2["slides"][1]["table_data"] = {"headers": ["A", "B"], "rows": [["1"]]}
+        spec2["slides"][1]["table"]["png"] = png
+        out2 = os.path.join(d, "deck2.pptx")
+        rep2 = B.build_deck(spec2, out2)
+        assert rep2["slides"][1].get("figure_placement", {}).get("mode") != "native_table", rep2["slides"][1]
+        assert V.deck_outline(out2)["slides"][1]["n_pictures"] == 1
+        # CJK table cells get an <a:ea> typeface like every other CJK run
+        spec3 = json.loads(json.dumps(spec))
+        spec3["language"] = "zh"
+        spec3["slides"][1]["table_data"] = {"headers": ["\u5904\u7406", "pH"],
+                                            "rows": [["\u5bf9\u7167", "5.4"], ["\u751f\u7269\u70ad", "6.6"]]}
+        out3 = os.path.join(d, "deck3.pptx")
+        B.build_deck(spec3, out3)
+        cjk = V.deck_outline(out3)["cjk"]
+        assert cjk["cjk_runs"] == 3 and cjk["cjk_runs_with_ea"] == 3, cjk
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_spec_check_cli():
+    d = _tmp()
+    try:
+        work = os.path.join(d, "work")
+        os.makedirs(work)
+        open(os.path.join(work, "paper_text.txt"), "w", encoding="utf-8").write(
+            "1. Introduction\nCadmium is a heavy metal.\n\n\f\n\n3. Results\nYield rose from 10 t/ha to 14 t/ha at the highest dose.")
+        spec = {"max_slides": 4, "slides": [
+            {"id": "S01", "role": "bullets", "title": "Yield rose from 10 t/ha to 14 t/ha",
+             "bullets": [{"text": "Yield rose from 10 t/ha to 14 t/ha", "level": 0}],
+             "notes": {"say": "Point out that the yield rose with the dose.", "qa": []},
+             "evidence": [{"type": "section", "ref": "3. Results", "page": 2,
+                           "quote": "Yield rose from 10 t/ha to 14 t/ha at the highest dose."}]}]}
+        sp = os.path.join(work, "slide_spec.json")
+        json.dump(spec, open(sp, "w", encoding="utf-8"))
+        cmd = [sys.executable, os.path.join(HERE, "p2s.py"), "spec-check", "--workdir", work]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        rep = json.loads(r.stdout)
+        assert r.returncode == 0 and rep["ok"] and rep["content_checked"], (r.returncode, r.stdout[-400:], r.stderr[-300:])
+        assert rep["quotes"]["verified"] == 1 and not rep["unverified_numbers"], rep
+        # invented number + quote that is not in the paper -> exit 1 with both flagged
+        spec["slides"][0]["bullets"].append({"text": "Yield reached 99 t/ha", "level": 0})
+        spec["slides"][0]["evidence"].append({"type": "section", "ref": "3. Results", "page": 2,
+                                              "quote": "Yield tripled in every trial."})
+        json.dump(spec, open(sp, "w", encoding="utf-8"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        rep = json.loads(r.stdout)
+        assert r.returncode == 1 and not rep["ok"]
+        assert [q["quote"] for q in rep["unverified_quotes"]] == ["Yield tripled in every trial."], rep["unverified_quotes"]
+        assert [n["value"] for n in rep["unverified_numbers"]] == ["99"], rep["unverified_numbers"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_table_grid_detection():
+    try:
+        import reportlab  # noqa: F401
+    except Exception:
+        raise SkipTest("reportlab not installed")
+    import p2s_pdf as PDF
+    if PDF._fitz_module() is None:
+        raise SkipTest("PyMuPDF not installed")
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    d = _tmp()
+    try:
+        pdf = os.path.join(d, "t.pdf")
+        body = ParagraphStyle("b", fontName="Times-Roman", fontSize=10.5, leading=14)
+        cap = ParagraphStyle("c", fontName="Times-Roman", fontSize=9.2, leading=12)
+        data = [["Treatment", "pH", "CaCl2-Cd (mg/kg)"], ["Control", "5.4", "0.140"], ["Biochar 20 t/ha", "6.6", "0.073"]]
+        t = Table(data, colWidths=[110, 60, 110])
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)]))
+        st = [Paragraph("A synthetic paper on biochar", ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=16)),
+              Paragraph("3. Results", ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=13)),
+              Paragraph("Soil pH rose from 5.4 in the control to 6.6 at 20 t/ha and CaCl2-Cd fell from 0.140 to 0.073 mg/kg.", body),
+              Paragraph("Table 1. Soil pH and CaCl2-extractable Cd at harvest (mean, n = 3).", cap),
+              Spacer(1, 6), t]
+        SimpleDocTemplate(pdf, pagesize=A4, leftMargin=56, rightMargin=56, topMargin=56, bottomMargin=56).build(st)
+        doc = PDF.extract_document(pdf)
+        structure = PDF.analyze_paper(doc)
+        crops = PDF.crop_figures(doc, structure, pdf, os.path.join(d, "figs"), dpi=90)
+        grids = PDF.extract_table_grids(pdf, structure, crops)
+        assert "Table 1" in grids, grids
+        g = grids["Table 1"]
+        assert g["headers"] == ["Treatment", "pH", "CaCl2-Cd (mg/kg)"], g["headers"]
+        assert g["rows"] == [["Control", "5.4", "0.140"], ["Biochar 20 t/ha", "6.6", "0.073"]], g["rows"]
+        assert g["source"] == "pymupdf-find_tables"
+        # numbers not in the paper reject the grid; degenerate shapes are rejected
+        assert PDF.normalize_table_rows([["A", "B"], ["1", "99.9"]], {"1"}) is None
+        assert PDF.normalize_table_rows([["A", "B"], ["1", "2"]], {"1", "2"})["rows"] == [["1", "2"]]
+        assert PDF.normalize_table_rows([["only one row"]]) is None
+        assert PDF.normalize_table_rows([["A", ""], ["1", ""]]) is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_render_helpers():
     assert R.find_soffice() is None or isinstance(R.find_soffice(), str)
     assert R.find_powerpoint() is None or isinstance(R.find_powerpoint(), str)
@@ -871,6 +1164,12 @@ def main():
     check("pdfqa: poppler-notation bbox XML parser", test_poppler_bbox_parser)
     check("pdfqa: real PDF audit with PyMuPDF (optional)", test_pdf_geometry_reportlab)
     check("validate: rendered-PDF geometry checks pass / fail as expected", test_geometry_validation_checks)
+    check("spec: content-bearing notes (claim + numbers + caption caveat, en/zh)", test_notes_content)
+    check("evidence: semantic fields (kind/confidence/supports/caveat) + table cells in number check", test_evidence_semantic_fields)
+    check("spec: warnings for notes / table_data (validate_spec)", test_validate_spec_warnings)
+    check("build: native editable table (a:tbl) from table_data + fallback + CJK", test_native_table_build)
+    check("cli: spec-check fast content lint (quotes + numbers)", test_spec_check_cli)
+    check("pdf: table grid detection via PyMuPDF find_tables (optional)", test_table_grid_detection)
     check("render: backend detection helpers", test_render_helpers)
     check("render: office renderer end-to-end (optional)", lambda: test_render_if_available(enable_render))
 

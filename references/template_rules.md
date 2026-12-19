@@ -74,9 +74,43 @@ layout wins.
 * Cropped figure/table PNGs are embedded into `ppt/media/imageN.png` with a
   proper relationship; aspect ratio is preserved ("contain" fit inside the
   target box) and the effective geometry of picture placeholders is updated.
-* A figure with no PNG (crop failed, text input, `--no-captions`) is never
-  faked: the slide keeps the caption and records a `figure_unavailable`
-  uncertainty; `figures_embedded` then flags the expectation.
+* A table slide with valid `table_data` (see below) uses a native table
+  instead of the picture when it fits; the PNG stays in the spec as fallback.
+* A figure with no PNG and no usable native table (crop failed, text input,
+  `--no-captions`) is never faked: the slide keeps the caption and records a
+  `figure_unavailable` uncertainty; `figures_embedded` then flags the
+  expectation.
+
+## Native tables (`table_data`)
+
+* A `table` slide whose `table_data` passes `p2s_spec.valid_table_data`
+  (2-8 columns, 1-16 data rows, cells <= 80 chars, >= 60% filled, rectangular,
+  filled header) gets a real PowerPoint table: an `a:graphicFrame` holding
+  `a:tbl` (text is editable and readable by python-pptx / PowerPoint /
+  LibreOffice), written by `Pptx.add_table`.
+* Fitting (`p2s_build.plan_table` / `_table_metrics`): fonts are tried from
+  16 pt down to 9 pt (`TABLE_FONT_STEPS`). Column widths start proportional to
+  the text they hold but are never narrower than the column's widest word at
+  that font size, so no renderer breaks a word inside a cell; row heights are
+  `lines * font * 1.22 + 7 pt` for the wrapped text. The largest size at
+  which the table's width and height fit the picture box is used
+  (`table_placement = {mode: native_table, rows, cols, font_pt, fits: true}`).
+* If no size in 16..9 pt fits (too many columns, long cells), the cropped PNG
+  is placed instead (`table_placement.mode = picture`). If there is no PNG
+  either, the table is written at 9 pt as a best effort (`fits: false`) and
+  the overflow estimate / rendered-PDF geometry checks report it.
+* Styling: direct formatting only, no theme dependency - header row in theme
+  `accent1` with bold white centred text, banded body rows (`F3F6FA` on even
+  rows), thin `BFC9D4` borders, vertically centred cells; `firstRow` /
+  `bandRow` flags and the built-in GUID `{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}`
+  are written for PowerPoint's table tools. CJK cells get the same `<a:ea>`
+  typeface and `lang` as every other CJK run.
+* The table replaces the picture in the same box; the caption and
+  `Source: <credit>` line are placed below as for figures.
+* Validation: `deck_outline` reports `n_tables` and the table text in
+  `texts`; `figures_embedded` accepts a native table in place of a picture;
+  numbers in the cells are checked against the paper text like any other
+  number on the slide.
 
 ## Speaker notes
 
@@ -85,6 +119,13 @@ layout wins.
   (`ppt/theme/themeN.xml`) so PowerPoint opens the package without repair.
 * Notes text layout: `SAY: ...`, `TRANSITION: ...`, `IF ASKED: ...` (0..n),
   `SOURCE: <refs> | p. <pages>`, optional `TIMING:`.
+* Note content is generated from the slide's own data (`p2s_spec._notes_for`,
+  en / zh): `SAY` = claim + key number+unit expressions + caption caveat
+  (schematic figures: "not experimental data"); `IF ASKED` = what the
+  figure/table shows, how solid the comparison is (from the caption's
+  statistics), method and limitation prompts. The agent content pass may
+  rewrite them; `validate_spec` warns when `say` repeats the title or a
+  bullet verbatim.
 * Validation checks that every slide has notes (>= 15 chars) and that the
   notes are not a verbatim copy of the slide text
   (`notes_not_slide_copy`).
