@@ -55,26 +55,38 @@ python3 /skills/weekly-skill/scripts/p2s.py run \
    （`say / transition / qa / evidence`，中英文两套生成文本）。
 3. **build**：在模板包内就地编辑 OOXML（zipfile + ElementTree，无 lxml/python-pptx 依赖）：
    按占位符类型为每页打分选布局；标题/正文/图片/题注分别填入；估算文本高度并按 5% 步长
-   缩字（下限 12pt，记录是否缩放）；删除未用占位符；起始草稿按序改写、保留非占位符设计
-   元素、多余页删除；讲解备注写入真实 notesSlide，notesMaster 使用**独立主题副本**
-   （修正 PowerPoint 报文件损坏的问题）。母版/布局/主题/页面尺寸不变，重建字节级确定。
-4. **render**：PowerPoint COM（Windows）或 LibreOffice 导出 `deck.pdf` 与逐页 PNG；
-   两者都没有时如实记为 `partial` 并写明原因。
+   缩字（下限 12pt，记录是否缩放）；标题卫生（去句首连接词、不带省略号/句末标点、≤95 字符、
+   不重复；初稿自动规范化）；含 CJK 的 run 写 `lang="zh-CN"` 与显式 `<a:ea>` 字体
+   （主题 EA 字体 → 已安装的微软雅黑/宋体/Noto Sans CJK 等 → 告警）；删除未用占位符；
+   起始草稿按序改写、保留非占位符设计元素、多余页删除；讲解备注写入真实 notesSlide，
+   notesMaster 使用**独立主题副本**（修正 PowerPoint 报文件损坏的问题）。
+   母版/布局/主题/页面尺寸不变，重建字节级确定。
+4. **render**：PowerPoint COM（Windows）或 LibreOffice 导出 `deck.pdf` 与逐页 PNG，记录
+   deck/PDF 的 sha256；两者都没有时如实记为 `partial` 并写明原因。渲染成功后再对 PDF 做
+   **几何审计**（`render_manifest.json["geometry"]`）：跨文本块重叠、越出页面四边、
+   与母版/布局非占位符装饰形状（页脚条/Logo 等 keep-out 区）碰撞、空白页、替换符/缺字、
+   最小字号 <8pt；模板自身绘制的页脚文字（经母版/布局文本识别）进入白名单，不误报。
 5. **evidence**：逐条核验证据原句（exact / normalized / fuzzy / missing）与 slide 上
    每个数字能否在论文文本中找到（标题页的讲者/时长元信息除外），未核验项进入
    `uncertainties.json` 并使对应检查失败。
-6. **validate**：20 项确定性检查（页数、标题、备注存在且非复读、占位符提示/空占位符、
-   图片嵌入、溢出估算、证据、数字、PDF/PNG 预览、模板保持、起始草稿适配、字体、
-   python-pptx 独立回读、output_contract、交付文件）→ `validation_report.json` +
-   `self_check.md`；全部通过才是 `complete`，否则 `partial`，无可用论文则 `blocked`。
+6. **validate**：确定性检查（页数、标题、备注存在且非复读、CJK `<a:ea>` 字体、
+   占位符提示/空占位符、图片嵌入、溢出估算、证据、数字、PDF/PNG 预览、
+   渲染后 PDF 几何（重叠/越界/keep-out 碰撞/空白页/页数一致/缺字/最小字号 8pt）、
+   模板保持、起始草稿适配、字体、python-pptx 独立回读、output_contract、交付文件）→
+   `validation_report.json` + `self_check.md`；全部通过才是 `complete`，否则 `partial`，
+   无可用论文则 `blocked`（SKIP 不算失败）。
 7. **contract / result**：解析任意常见形态的 `output_contract`（dict/list/JSON-schema/
-   映射），把产物镜像为它要求的文件名，并把字段写入 `result.json`；两遍校验确保
-   `validation_report.json` 自身也被镜像。
+   映射/裸字段名列表 `required_fields`/布尔标记 `{"deck": true}`），把产物镜像为它要求的
+   文件名，并把字段写入 `result.json`（映射不到的裸字段镜像为 null 并记 warning，不判失败）；
+   `result.json` 另含可核验顶层字段 `rendering`（renderer/pages/previews/deck_sha256/
+   pdf_sha256/几何计数）、`notes`、`changes`、`provenance`（契约同名字段优先）。
+   两遍校验确保 `validation_report.json` 自身也被镜像。
 
 ### 可复用资源与质量保障
 
-- `scripts/selftest.py`：16 项纯标准库回归测试（加 `--render` 共 17 项），覆盖 OOXML 引擎、
-  备注主题隔离、字节确定性、中英文约束、4 种 contract 形态、证据核验、合成 PDF 端到端、
+- `scripts/selftest.py`：24 项纯标准库回归测试（加 `--render` 共 25 项），覆盖 OOXML 引擎、
+  备注主题隔离、字节确定性、中英文约束与标题卫生、contract 形态（含裸字段列表/布尔标记）、
+  CJK `<a:ea>` 注入、母版 keep-out 区、渲染后 PDF 几何审计、证据核验、合成 PDF 端到端、
   markdown 回退、缺 PDF/损坏 PDF 的 blocked 路径、中文草稿与精确页数。
 - `references/`：case 接口与 contract 形态、slide_spec schema、evidence schema、模板与
   排版规则；`examples/minimal/`：可直接运行的纯文本示例（输出标明为示例）。
@@ -97,9 +109,9 @@ python3 /skills/weekly-skill/scripts/p2s.py run \
 | 页数 | 11 页（起始草稿 4 页改写 + 新增 7 页），在 12 页上限内 |
 | 模板保持 | 7 布局 / 1 母版 / 16:9 页面尺寸前后一致；母版页脚保留 |
 | 证据映射 | 31/31 条证据核验通过（25 exact + 6 reference_only），幻灯片数字全部可在论文中找到 |
-| 自检 | 20 项检查 0 失败（含 python-pptx 独立回读、备注非复读、无溢出估算、无残余占位符） |
-| 渲染 | PowerPoint 导出 `deck.pdf` + 11 张 `previews/slide-NN.png` |
-| 回归测试 | `selftest.py` 16/16 通过；`--render` 17/17 通过 |
+| 自检 | 28 项检查 0 失败、1 SKIP（英文演示无 CJK，`ea_font_present` 跳过）；含 7 项渲染后 PDF 几何检查、python-pptx 独立回读、备注非复读、无溢出估算、无残余占位符 |
+| 渲染 | PowerPoint 导出 `deck.pdf` + 11 张 `previews/slide-NN.png`；几何审计 94 行文本 0 重叠/0 越界/0 keep-out 碰撞/0 缺字，最小字号 8.5pt（模板自身页脚越界 11 行按白名单豁免） |
+| 回归测试 | `selftest.py` 24/24 通过；`--render` 25/25 通过 |
 
 其它已实际运行的情形：
 
@@ -109,6 +121,7 @@ python3 /skills/weekly-skill/scripts/p2s.py run \
 | 无模板 + `--max-slides 6` | 6 页，使用内置 16:9 默认模板 |
 | `exact_slides = 12` | 正好 12 页（含致谢/提问页） |
 | 中文论文结构草稿（`language: zh`） | 标题、路线图、备注、过渡语均为中文，校验通过 |
+| 中文 markdown 案例 + 真实渲染（`language: zh`，5 页） | `complete`：14/14 个 CJK run 写入 `Microsoft YaHei` + `zh-CN`（`ea_font_present` PASS）；27 项检查 0 失败（含 7 项 PDF 几何检查） |
 | 仅 markdown 稿件（无 PDF） | 生成 5 页 + 证据 9/9 核验，明确记录 `figure_unavailable` / `render_unavailable` → `partial` |
 | 损坏的 PDF / 无论文 | 不伪造内容，写出 `status = blocked` 的 `result.json` 并说明原因 |
 

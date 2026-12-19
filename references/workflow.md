@@ -10,9 +10,9 @@ The skill is a deterministic pipeline driven by one CLI (`scripts/p2s.py`).
    v  analyze    PDF text + headings + captions + figure crops   -> WORK/paper_structure.json, WORK/figures/
    v  draft      deterministic slide spec + evidence + notes      -> WORK/slide_spec.json
    v  build      fill template / adapt starting deck              -> OUT/deck.pptx, build_report.json
-   v  render     PDF + one PNG per slide                          -> OUT/deck.pdf, OUT/previews/
+   v  render     PDF + one PNG per slide + geometry audit         -> OUT/deck.pdf, OUT/previews/, render_manifest.json
    v  evidence   quote + number verification                      -> OUT/evidence_map.json/.md
-   v  validate   20 checks (+ optional python-pptx readback)      -> OUT/validation_report.json, OUT/self_check.md
+   v  validate   checks (PDF geometry, CJK fonts, python-pptx...) -> OUT/validation_report.json, OUT/self_check.md
    v  contract   mirror output_contract items / fields            -> OUT/contract_check.json, OUT/result.json
 ```
 
@@ -85,6 +85,14 @@ Every slide gets:
 * `notes`: `{say, transition, qa, evidence}` - transition is filled from the
   next slide's title after the order is final; the last slide closes the talk.
 
+Drafted titles pass through `p2s_spec.hygiene_title` (the paper title on the
+title slide is kept literally): sentence-initial connectives ("However,",
+"Moreover,", "此外，", "然而，", ...) are removed, trailing ellipsis and
+sentence punctuation are stripped, the headline is cut at a clause / word
+boundary to at most 95 characters, and duplicates get a figure label or a
+numeric suffix. `validate_spec` warns about hand-edited titles that are too
+long, end with "..." or start with a connective.
+
 ## Stage 4 - build
 
 `p2s.py build` (or inside `run`) builds `OUT/deck.pptx` from
@@ -95,7 +103,9 @@ handling, overflow shrinking, notes and starting-deck adaptation.
 (`adapted` / `added`), layout, layout part, mode (`title`, `section`,
 `pic_caption`, `two_col`, `single`), font_pt, shrunk, fits, warnings,
 removed_placeholders, notes_chars; plus `template_preserved` (layouts, masters,
-slide size, theme fonts) and global warnings/errors.
+slide size, theme fonts), `ea_font` / `ea_font_source` / `ea_font_runs_fixed`
+(CJK typeface: theme EA font -> installed CJK font -> warning) and global
+warnings/errors.
 
 ## Stage 5 - render
 
@@ -103,8 +113,12 @@ slide size, theme fonts) and global warnings/errors.
 **PowerPoint COM** (Windows, `Presentation.ExportAsFixedFormat` + per-slide PNG
 export), then **LibreOffice** (`soffice --headless --convert-to pdf`, then the
 PDF is rasterised), otherwise reports `renderer: none`.
-`render_manifest.json`: `ok`, `renderer`, `pdf`, `previews`, `png_backend`,
-`pages`, `dpi`, `errors`.
+`render_manifest.json`: `ok`, `renderer`, `pdf`, `previews`, `previews_count`,
+`png_backend`, `pages`, `dpi`, `deck_sha256`, `pdf_sha256`, `errors` and - when
+a PDF exists - `geometry` from `p2s_pdfqa.py`: `engine` (`pymupdf` /
+`poppler-bbox`), `pages`, `page_size_pt`, `keepouts_checked`, `min_font_pt`,
+`overlaps`, `overflows`, `template_overflows`, `keepout_hits`, `blank_pages`,
+`missing_glyphs`, `small_font_lines`, `counts`.
 If rendering fails the pipeline continues: status becomes `partial`, render
 checks fail, and the reason is recorded in `uncertainties.json`.
 
@@ -123,7 +137,17 @@ twice: a first pass without the contract (so `validation_report.json` exists
 and can itself be mirrored), then contract materialisation, then the final
 pass that includes the `output_contract` check.
 
-`p2s.py check --output OUT --workdir WORK` re-runs validation only.
+`p2s.py check --output OUT --workdir WORK` re-runs validation only (it reads
+`render_manifest.json["geometry"]`, so the geometry checks are reproduced
+without rendering again).
+
+Rendered-PDF geometry checks (`render_manifest.geometry`, only when rendering
+succeeded and a backend ran): `render_no_text_overlap`, `render_no_boundary_overflow`,
+`render_keepout_clear`, `render_pages_nonblank`, `render_page_count`,
+`render_no_missing_glyphs`, `render_min_font_ok` (>= 8 pt). Master/layout
+non-placeholder shapes (below 60% of the slide area) are keep-out zones; text
+drawn by the master/layout itself (footer) is whitelisted via the layout text.
+`ea_font_present` is skipped when the deck has no CJK runs.
 
 ## Stage 8 - contract and result
 

@@ -55,7 +55,14 @@ classes (title, body, picture, subtitle, two content) - see `template_rules.md`.
 * every slide has a non-empty `title`;
 * every `figure.png` / `table.png` path exists (absolute or relative to the
   workdir) - a missing crop must be removed from the spec or re-drafted;
-* warnings for duplicate titles and missing evidence or notes.
+* warnings for duplicate titles, titles longer than 95 characters, titles that
+  end with an ellipsis, titles that start with a sentence connective
+  (`However,`, `此外，`, ...), and missing evidence or notes.
+
+Drafted titles are normalised by `p2s_spec.hygiene_title`: connectives removed,
+trailing ellipsis / sentence punctuation stripped, over-long headlines cut at a
+clause or word boundary (never with "..."), duplicates disambiguated. The paper
+title on the literally quoted title slide is left untouched.
 
 `run` does not abort on spec errors: it records them as warnings, still
 writes the deck, and the validation checks fail so the run ends `partial`.

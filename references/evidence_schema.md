@@ -92,6 +92,12 @@ numbers not found in the paper. `UNVERIFIED` rows are bold.
 | `unverified_evidence` | high | a quote could not be found in the paper text |
 | `number_not_in_paper` | high | a number on a slide was not found in the paper text |
 | `render_unavailable` | high | no PDF/PNG preview could be produced (no renderer, or `--no-render`) |
+| `render_text_overlap` | high | rendered PDF: a text line overlaps text from another text block (`overlaps`) |
+| `render_text_outside_page` | high | rendered PDF: slide text extends past a page edge (`overflows`) |
+| `render_keepout_collision` | high | rendered PDF: slide text touches a master/layout decorative shape (`keepout_hits`) |
+| `render_blank_page` | high | rendered PDF: a page has no text (`blank_pages`) |
+| `render_missing_glyph` | high | rendered PDF: U+FFFD or U+25A1 in the text layer (`missing_glyphs`) |
+| `render_small_font` | low | rendered PDF: slide text below 8 pt (`small_font_lines`) |
 | `build_warning` | low | layout/placeholder/overflow warning from the builder |
 | `constraint_default` | low | a constraint had to be defaulted or derived (e.g. max slides from duration) |
 | `draft_note` | low | reminder that the spec is a deterministic draft |

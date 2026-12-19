@@ -8,6 +8,8 @@ shapes:
   * dict of specs:   {"deck": {"file": "deck.pptx", "description": "..."}}
   * list of dicts:   [{"name": "deck", "file": "deck.pptx", "required": true}]
   * list of strings: ["deck.pptx", "evidence_map.json"]
+  * bare field names: {"required_fields": ["deck", "evidence_map", "summary"]}
+                       {"deck": true, "evidence_map": true}
   * JSON schema:     {"type": "object", "properties": {...}, "required": [...]}
   * plain mapping:   {"deck": "deck.pptx"}
 
@@ -131,7 +133,16 @@ def _normalize(raw) -> list[dict]:
             items.extend(_schema_items(raw))
             return items
         # containers such as {"files": {...}, "fields": [...]}
-        consumed = set()
+        consumed: set = set()
+        # bare field-name lists: {"required_fields": ["deck", "evidence_map", "summary"]}
+        req_names: list[str] = []
+        req_key = None
+        for rk in ("required_fields", "requiredFields", "required"):
+            rv = raw.get(rk)
+            if isinstance(rv, list) and rv and all(isinstance(x, str) for x in rv):
+                req_names = [x.strip() for x in rv if x.strip()]
+                req_key = rk
+                break
         for ck in ("files", "outputs", "artifacts", "deliverables", "items"):
             if isinstance(raw.get(ck), (list, dict)):
                 items.extend(_normalize(raw[ck]))
@@ -142,9 +153,11 @@ def _normalize(raw) -> list[dict]:
                 items.append(it)
             consumed.add("fields")
         for k, v in raw.items():
-            if k in consumed or k in ("type", "required", "properties", "notes", "description", "summary",
-                                      "contract_version", "version", "schema_version"):
+            if k in consumed or k == req_key or k in ("type", "required", "properties",
+                                                      "contract_version", "version", "schema_version"):
                 continue
+            if k in ("notes", "description", "summary") and not isinstance(v, bool):
+                continue  # metadata text, not a field (a boolean flag is a field)
             if isinstance(v, dict):
                 it = _item_from_dict(v, default_name=k)
                 if it["name"] == "field" or not it.get("name") or it["name"] == "output":
@@ -168,6 +181,20 @@ def _normalize(raw) -> list[dict]:
                 else:
                     items.append({"name": k, "file": None, "description": v, "required": True,
                                   "subfields": None, "raw": v})
+            elif isinstance(v, bool):
+                # {"deck": true, "evidence_map": true}: a flag that the field must be present
+                if v:
+                    items.append({"name": k, "file": k if _is_filename(k) else None, "description": "",
+                                  "required": True, "subfields": None, "raw": v, "field_only": True})
+        existing = {it.get("name"): it for it in items}
+        for name in req_names:
+            if name in existing:
+                existing[name]["required"] = True
+            else:
+                it = {"name": name, "file": name if _is_filename(name) else None, "description": "",
+                      "required": True, "subfields": None, "raw": name, "field_only": True}
+                items.append(it)
+                existing[name] = it
         return items
     return items
 
@@ -268,7 +295,7 @@ def _notes_json(notes: dict) -> dict:
 
 def materialize(contract: dict, out_dir: str, canonical: dict) -> tuple[dict, dict]:
     """Create contract-named files; returns (contract_check, mirrored_fields)."""
-    items_out, mirrored = [], {}
+    items_out, mirrored, warnings = [], {}, []
     ok_all = True
     for item in contract.get("items", []):
         kind = classify_item(item)
@@ -369,15 +396,24 @@ def materialize(contract: dict, out_dir: str, canonical: dict) -> tuple[dict, di
                 value = item.get("description")
             elif kind == "result":
                 value = "result.json"
-            if value is not None:
-                mirrored[item["name"]] = value
-            ok = (value is not None) if item.get("required", True) else True
-        if target is not None and kind != "result" and item.get("required", True):
+            if item.get("field_only") and value is None:
+                # bare field name that maps to no canonical value: mirror null + warn, do not fail
+                mirrored[item["name"]] = None
+                warnings.append("field %r is not mapped to a canonical value; mirrored as null" % item["name"])
+                ok = True
+            else:
+                if value is not None:
+                    mirrored[item["name"]] = value
+                ok = (value is not None) if item.get("required", True) else True
+        if target is not None and kind != "result" and item.get("required", True) and not item.get("field_only"):
             ok = ok and bool(produced)
         ok_all = ok_all and ok
-        items_out.append({"name": item["name"], "kind": kind, "file": (produced if isinstance(produced, str) else item.get("file")),
-                          "ok": bool(ok), "value_kind": type(value).__name__ if value is not None else None})
-    return ({"ok": ok_all, "n_items": len(items_out), "items": items_out,
+        row = {"name": item["name"], "kind": kind, "file": (produced if isinstance(produced, str) else item.get("file")),
+               "ok": bool(ok), "value_kind": type(value).__name__ if value is not None else None}
+        if item.get("field_only") and value is None:
+            row["warning"] = "field not mapped to a canonical value; mirrored as null"
+        items_out.append(row)
+    return ({"ok": ok_all, "n_items": len(items_out), "items": items_out, "warnings": warnings,
              "detail": "%d/%d contract items satisfied" % (sum(1 for x in items_out if x["ok"]), len(items_out))},
             mirrored)
 
@@ -410,6 +446,7 @@ def _named_value(name: str, c: dict):
         "title": "deck_title", "deck_title": "deck_title", "paper_title": "deck_title",
         "validation_report": "validation_rel", "validation": "validation_rel", "self_check": "validation_rel",
         "render_manifest": "render_manifest_rel", "render": "render_manifest_rel",
+        "rendering": "rendering", "provenance": "provenance",
         "artifact_paths": "artifacts", "artifacts": "artifacts", "files": "artifacts",
     }
     key = aliases.get(n)
@@ -456,6 +493,10 @@ def build_result(case_id: str, contract: dict, mirrored: dict, canonical: dict) 
         "uncertainties": canonical.get("uncertainties"),
         "change_log": canonical.get("change_log"),
         "slides": canonical.get("slide_briefs"),
+        "rendering": canonical.get("rendering"),
+        "notes": canonical.get("notes"),
+        "changes": canonical.get("change_log"),
+        "provenance": canonical.get("provenance"),
         "artifacts": canonical.get("artifacts"),
         "validation_summary": canonical.get("validation_summary"),
         "contract": {"present": contract.get("present"), "source": contract.get("source"),

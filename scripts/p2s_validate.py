@@ -8,17 +8,35 @@ later on the output directory alone.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
-import shutil
-import subprocess
 
 import p2s_pptx as E
 
 _PLACEHOLDER_PROMPTS = re.compile(
     r"(click to (?:add|edit)|单击此处|单击以|lorem ipsum|draft title|draft subtitle|"
     r"replace with|placeholder text|todo\b|tbd\b|xxx+)", re.I)
+
+
+def _cjk_run_stats(pkg) -> dict:
+    """Count runs containing CJK characters and how many declare an <a:ea> typeface."""
+    runs = with_ea = 0
+    faces = set()
+    for part in pkg.slide_parts():
+        root = pkg.tree(part)
+        for r in root.iter(E.A("r")):
+            t = r.find(E.A("t"))
+            txt = (t.text or "") if t is not None else ""
+            if not E._has_cjk(txt):
+                continue
+            runs += 1
+            rpr = r.find(E.A("rPr"))
+            ea = rpr.find(E.A("ea")) if rpr is not None else None
+            face = (ea.get("typeface") if ea is not None else "") or ""
+            if face:
+                with_ea += 1
+                faces.add(face)
+    return {"cjk_runs": runs, "cjk_runs_with_ea": with_ea, "ea_typefaces": sorted(faces)}
 
 
 def deck_outline(pptx_path: str) -> dict:
@@ -61,35 +79,14 @@ def deck_outline(pptx_path: str) -> dict:
                     for l in pkg.layouts()],
         "n_masters": len(pkg.master_parts()),
         "theme_fonts": pkg.theme_fonts(),
+        "cjk": _cjk_run_stats(pkg),
         "slides": slides,
     }
 
 
 def available_fonts() -> tuple[set | None, str]:
     """Return (font family names lowercased | None, source)."""
-    fc = shutil.which("fc-list")
-    if fc:
-        try:
-            out = subprocess.run([fc, ":", "family"], capture_output=True, timeout=30).stdout
-            fams = set()
-            for line in out.decode("utf-8", "replace").splitlines():
-                for f in line.split(","):
-                    if f.strip():
-                        fams.add(f.strip().lower())
-            return fams, "fc-list"
-        except Exception:
-            pass
-    if os.name == "nt":
-        d = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-        if os.path.isdir(d):
-            fams = {os.path.splitext(f)[0].lower() for f in os.listdir(d)}
-            # common display names mapped to file stems
-            for a, b in (("calibri light", "calibril"), ("calibri", "calibri"), ("arial", "arial"),
-                         ("times new roman", "times"), ("segoe ui", "segoeui")):
-                if any(x.startswith(b) for x in fams):
-                    fams.add(a)
-            return fams, "windows-fonts"
-    return None, "unavailable"
+    return E.installed_fonts()
 
 
 def python_pptx_crosscheck(pptx_path: str) -> dict:
@@ -169,6 +166,17 @@ def validate_all(outline: dict, spec: dict | None, evidence_map: dict | None,
     checks.append(_chk("notes_not_slide_copy", "notes are not a verbatim copy of the slide text",
                        not copy_like, "slides: %s" % copy_like if copy_like else "ok"))
 
+    # CJK runs must declare an East-Asian typeface (avoids fallback tofu in renderers)
+    cjk = outline.get("cjk") or {}
+    if cjk.get("cjk_runs"):
+        checks.append(_chk("ea_font_present", "every CJK run declares an East-Asian typeface (<a:ea>)",
+                           cjk.get("cjk_runs_with_ea") == cjk.get("cjk_runs"),
+                           "cjk_runs=%s with_ea=%s typefaces=%s" % (
+                               cjk.get("cjk_runs"), cjk.get("cjk_runs_with_ea"), cjk.get("ea_typefaces"))))
+    else:
+        checks.append(_chk("ea_font_present", "every CJK run declares an East-Asian typeface (<a:ea>)",
+                           "skip", "no CJK text on slides"))
+
     prompt_hits = []
     for s in outline.get("slides", []):
         if _PLACEHOLDER_PROMPTS.search(s.get("all_text", "")) or _PLACEHOLDER_PROMPTS.search(s.get("title", "")):
@@ -232,6 +240,42 @@ def validate_all(outline: dict, spec: dict | None, evidence_map: dict | None,
         npng = len([f for f in os.listdir(pdir) if f.endswith(".png")]) if os.path.isdir(pdir) else 0
         checks.append(_chk("render_pdf", "deck exported to PDF for inspection", os.path.exists(pdf), pdf))
         checks.append(_chk("render_previews", "one PNG preview per slide", npng == n, "previews=%d slides=%d" % (npng, n)))
+
+    # rendered-PDF geometry audit (p2s_pdfqa) - only when rendering succeeded and a backend ran
+    geom = render_manifest.get("geometry") if isinstance(render_manifest, dict) else None
+    if render_manifest is not None and render_manifest.get("ok") and isinstance(geom, dict) and geom.get("engine"):
+        g = geom
+        c = g.get("counts") or {}
+
+        def _brief(items, keys):
+            return "; ".join(" ".join("%s=%s" % (k, x.get(k, "")) for k in keys) for x in items[:3])
+
+        ov = g.get("overlaps") or []
+        checks.append(_chk("render_no_text_overlap", "rendered PDF: no overlapping text between different text blocks",
+                           not ov, ("%d overlap(s): %s" % (len(ov), _brief(ov, ("page", "ratio", "a", "b")))) if ov
+                           else "ok (engine=%s lines=%s)" % (g.get("engine"), c.get("lines"))))
+        of = g.get("overflows") or []
+        tw = c.get("template_overflows", 0)
+        checks.append(_chk("render_no_boundary_overflow", "rendered PDF: no slide text outside the page edges",
+                           not of, ("%d overflow(s): %s" % (len(of), _brief(of, ("page", "text")))) if of
+                           else "ok" + (" (template's own footer text kept as-is on %d line(s))" % tw if tw else "")))
+        if g.get("keepouts_checked"):
+            kh = g.get("keepout_hits") or []
+            checks.append(_chk("render_keepout_clear", "rendered PDF: slide text clears master/layout decorative shapes",
+                               not kh, ("%d hit(s): %s" % (len(kh), _brief(kh, ("page", "text", "keepout")))) if kh else "ok"))
+        bp = g.get("blank_pages") or []
+        checks.append(_chk("render_pages_nonblank", "rendered PDF: every page contains text", not bp,
+                           "blank pages: %s" % bp if bp else "ok (%s pages)" % g.get("pages")))
+        checks.append(_chk("render_page_count", "rendered PDF page count equals the slide count",
+                           g.get("pages") == n, "pdf_pages=%s slides=%s" % (g.get("pages"), n)))
+        mg = g.get("missing_glyphs") or []
+        checks.append(_chk("render_no_missing_glyphs", "rendered PDF: no replacement / missing-glyph characters",
+                           not mg, ("%d hit(s): %s" % (len(mg), _brief(mg, ("page", "text")))) if mg else "ok"))
+        if g.get("min_font_pt") is not None:
+            sf = g.get("small_font_lines") or []
+            checks.append(_chk("render_min_font_ok", "rendered PDF: slide text is at least 8 pt",
+                               not sf, ("%d line(s) below 8 pt: %s" % (len(sf), _brief(sf, ("page", "pt", "text")))) if sf
+                               else "min=%.1fpt" % g.get("min_font_pt")))
 
     # template preservation (from build report)
     if build_report and build_report.get("template_preserved"):

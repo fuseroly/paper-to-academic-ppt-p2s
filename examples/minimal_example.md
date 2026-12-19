@@ -46,13 +46,15 @@ slides: 5 | failed checks: ['render_pdf', 'render_previews']
   "case_id": "example-zinc-foliar-2026",
   "status": "partial",
   "outcome": "partial",
-  "summary": "partial: 5 slides built from .../materials/paper.md; evidence 9/9 quotes verified; renderer=unavailable; validation incomplete (19 checks, 2 failed: render_pdf, render_previews).",
+  "summary": "partial: 5 slides built from .../materials/paper.md; evidence 9/9 quotes verified; renderer=unavailable; validation incomplete (20 checks, 2 failed: render_pdf, render_previews).",
   "slide_count": 5,
   "deck": "deck.pptx",
   "evidence_map": "evidence_map.json",
   "speaker_notes": "speaker_notes.md",
   "slide_outline": "slide_outline.json",
   "validation_report": "validation_report.json",
+  "rendering": {"ok": false, "renderer": null, "pages": 0, "previews": 0, "deck_sha256": "c7d036a9...", "pdf_sha256": null, "geometry": null},
+  "notes": {"file": "speaker_notes.md", "json": "speaker_notes.json", "slides": 5, "chars": 1840},
   "contract": {"present": true, "source": "case.json:output_contract", "n_items": 5, "satisfied": 5}
 }
 ```
@@ -64,7 +66,7 @@ unavailable rather than drawn):
 |---|---|---|
 | S01 | title | Foliar zinc spraying increases grain zinc concentration in wheat: a pot experiment |
 | S02 | bullets | Foliar zinc spraying would increase grain zinc concentration in a dose-dependent manner |
-| S03 | bullets | Approach: Wheat plants were grown in pots arranged in a randomised complete block design ... |
+| S03 | bullets | Approach: Wheat plants were grown in pots arranged in a randomised complete block design |
 | S04 | figure | Grain zinc concentration increased from 28 mg/kg in the control to 41 mg/kg at the 0.4 ... |
 | S05 | closing | Foliar zinc spraying increased grain zinc concentration by up to 46% in this pot experiment |
 

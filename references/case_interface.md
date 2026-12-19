@@ -79,11 +79,21 @@ Defaults and derived values are reported in `uncertainties.json`.
 {"output_contract": {"type": "object", "required": ["deck"], "properties": {"deck": {"file": "deck.pptx"}}}}
 // 4. plain mapping name -> file name or description
 {"output_contract": {"deck": "deck.pptx", "summary": "one-paragraph summary"}}
+// 5. bare field-name lists
+{"output_contract": {"required_fields": ["deck", "evidence_map", "summary"]}}
+// 6. boolean flags
+{"output_contract": {"deck": true, "evidence_map": true, "summary": true}}
 ```
 
 Item kinds (`p2s_contract.classify_item`, two-pass on name/file then
 description): `deck`, `preview_pdf`, `previews`, `evidence_map`,
-`speaker_notes`, `outline`, `validation`, `result`, `other`.
+`speaker_notes`, `outline`, `validation`, `result`, `generic`.
+
+Shapes 5 and 6 produce `field_only` items: each name is mapped to the matching
+canonical value (deck path, summary text, ...); a name that maps to nothing is
+mirrored as `null` with a warning in `contract_check.json["warnings"]` and
+does not fail the contract check. Metadata keys (`summary`, `description`,
+`notes`) are only treated as metadata when their value is text, not a boolean.
 
 `materialize(contract, out_dir, canonical)`:
 
@@ -117,6 +127,10 @@ If no contract is present the canonical outputs are still written and
 | `uncertainties` | list of `{kind, severity, detail, ...}` (see `evidence_schema.md`) |
 | `change_log` | list of `{step, action, detail, ...}` (also in `change_log.jsonl`) |
 | `artifacts` | relative paths of every produced file |
+| `rendering` | `{ok, renderer, pages, previews, dpi, pdf, deck_sha256, pdf_sha256, geometry:{engine, checked, overlaps, overflows, template_overflows, keepout_hits, blank_pages, missing_glyphs, small_font_lines, min_font_pt, ...}}` |
+| `notes` | `{file, json, slides, chars}` - pointer + size of the speaker notes |
+| `changes` | alias of `change_log` |
+| `provenance` | `{tool, schema_version, source_manifest, sources, deck_sha256, pdf_sha256}` |
 | `validation_summary` | `{status, n_checks, n_failed, failed_ids}` |
 | `contract` | `{present, source, n_items, ok}` |
 | contract fields | every item from `output_contract` (deck, evidence_map, ...) |

@@ -18,6 +18,7 @@ renderer exists (the caller records the limitation in the manifest).
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import shutil
 import subprocess
@@ -25,6 +26,17 @@ import sys
 import tempfile
 
 ENV_SOFFICE = "P2S_SOFFICE"
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
 
 
 def _run(cmd, timeout: int = 300, cwd: str | None = None):
@@ -291,7 +303,8 @@ def render_deck(pptx_path: str, out_dir: str, previews_dir: str | None = None,
     """Render a deck to PDF + per-slide PNG previews.
 
     Returns a manifest dict:
-      {ok, renderer, pdf, previews, png_backend, pages, dpi, errors}
+      {ok, renderer, pdf, previews, previews_count, png_backend, pages, dpi,
+       deck_sha256, pdf_sha256, errors}
     """
     os.makedirs(out_dir, exist_ok=True)
     previews_dir = previews_dir or os.path.join(out_dir, "previews")
@@ -302,6 +315,7 @@ def render_deck(pptx_path: str, out_dir: str, previews_dir: str | None = None,
     manifest = {
         "ok": False, "renderer": None, "pdf": None, "previews": [],
         "png_backend": None, "pages": 0, "dpi": dpi, "errors": [],
+        "deck_sha256": _sha256(pptx_path), "pdf_sha256": None, "previews_count": 0,
     }
 
     soffice = find_soffice()
@@ -328,6 +342,8 @@ def render_deck(pptx_path: str, out_dir: str, previews_dir: str | None = None,
             manifest["previews"] = [os.path.relpath(p, out_dir).replace("\\", "/") for p in pngs]
             manifest["png_backend"] = "powerpoint-com"
             manifest["pages"] = len(pngs)
+            manifest["previews_count"] = len(pngs)
+            manifest["pdf_sha256"] = _sha256(pdf_path)
             return manifest
         manifest["errors"].append(msg)
 
@@ -338,10 +354,12 @@ def render_deck(pptx_path: str, out_dir: str, previews_dir: str | None = None,
         return manifest
 
     manifest["pdf"] = os.path.relpath(pdf_path, out_dir).replace("\\", "/")
+    manifest["pdf_sha256"] = _sha256(pdf_path)
     pngs, backend = pdf_pages_to_pngs(pdf_path, previews_dir, prefix="slide", dpi=dpi)
     manifest["png_backend"] = backend
     manifest["previews"] = [os.path.relpath(p, out_dir).replace("\\", "/") for p in pngs]
     manifest["pages"] = len(pngs)
+    manifest["previews_count"] = len(pngs)
     if not pngs:
         manifest["errors"].append("PDF produced but no PDF->PNG backend succeeded")
     return manifest

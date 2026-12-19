@@ -46,6 +46,7 @@ To improve the result, edit `/app/work/slide_spec.json` (schema in
   * layout-aware PDF extraction: `pymupdf`, poppler `pdftotext`, or `pypdfium2`;
   * figure crop rendering: `pypdfium2`, poppler `pdftoppm`, `pymupdf`, or ghostscript (plus Pillow for cropping; PyMuPDF/pypdfium2 clip fallbacks);
   * PDF/PNG preview export: PowerPoint (Windows COM), LibreOffice `soffice`, or rasterising a PDF that already exists;
+  * rendered-PDF geometry audit (overlap, page boundary, master keep-out shapes, blank pages, missing glyphs, min font): `pymupdf` (also gives font sizes) or poppler `pdftotext -bbox-layout`; without either the geometry checks are skipped;
   * independent readback cross-check: `python-pptx`.
 * Without the optional pieces the pipeline still runs, marks the missing
   capability in `uncertainties.json` / `render_manifest.json`, and ends
@@ -54,14 +55,16 @@ To improve the result, edit `/app/work/slide_spec.json` (schema in
 ## Test
 
 ```bash
-python3 scripts/selftest.py            # 16 tests, stdlib only, ~10 s
+python3 scripts/selftest.py            # 24 tests, stdlib only, ~10 s
 python3 scripts/selftest.py --render   # additionally exercise the office renderer
 ```
 
 The suite covers the OOXML engine (placeholders, notes, pictures, tables,
-deterministic output), sentence/constraint parsing (zh + en), contract shapes,
-evidence verification, validation, and end-to-end synthetic cases (PDF,
-markdown fallback, corrupt PDF, missing PDF, Chinese draft, exact slide count).
+keep-out zones, deterministic output), sentence/constraint parsing and title
+hygiene (zh + en), contract shapes (incl. bare `required_fields` lists and
+boolean flags), CJK `<a:ea>` fonts, evidence verification, rendered-PDF
+geometry logic, validation, and end-to-end synthetic cases (PDF, markdown
+fallback, corrupt PDF, missing PDF, Chinese draft, exact slide count).
 
 ## Scope and limitations
 

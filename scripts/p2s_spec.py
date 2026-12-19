@@ -118,6 +118,85 @@ def strip_claim_prefix(text: str) -> str:
     return t
 
 
+# --------------------------------------------------------------------------
+# Title hygiene (claim headlines, not cut-off sentences)
+# --------------------------------------------------------------------------
+_TITLE_MAX_LEN = 95
+_TITLE_TRAIL = "\u2026.\u3002\uff0e!\uff01?\uff1f;\uff1b,\uff0c\u3001:\uff1a \t-\u2013\u2014("
+_LEAD_CONNECTIVE_EN_RE = re.compile(
+    r"^(?:(?:However|Moreover|Furthermore|In addition|Additionally|By contrast|In contrast|On the other hand|"
+    r"Therefore|Thus|Hence|Consequently|Nevertheless|Nonetheless|Meanwhile|Overall|Notably|Importantly|"
+    r"Surprisingly|Interestingly|Specifically|Indeed|Finally|Also|Yet|Still|Instead|Conversely|Similarly|"
+    r"Accordingly|First|Second|Third|Next|Then)\s*[,;:]\s+|"
+    r"^(?:However|Moreover|Furthermore|Therefore|Thus|Hence|Consequently|Nevertheless|Nonetheless|Overall|"
+    r"Notably|Importantly|Surprisingly|Interestingly|Specifically|Instead|Conversely|Accordingly)\s+)", re.I)
+_LEAD_CONNECTIVE_ZH_RE = re.compile(
+    r"^(?:\u7136\u800c|\u6b64\u5916|\u53e6\u5916|\u56e0\u6b64|\u56e0\u800c|\u6240\u4ee5|\u540c\u65f6|"
+    r"\u603b\u4e4b|\u7efc\u4e0a\u6240\u8ff0|\u7efc\u4e0a|\u503c\u5f97\u6ce8\u610f\u7684\u662f|"
+    r"\u76f8\u6bd4\u4e4b\u4e0b|\u76f8\u53cd|\u9996\u5148|\u5176\u6b21|\u6700\u540e|\u63a5\u7740|\u7136\u540e|\u7531\u6b64)"
+    r"[\uff0c,\uff1a:\u3001]\s*")
+_TITLE_STOP = {"the", "a", "an", "of", "in", "on", "to", "and", "or", "is", "are", "was", "were", "at",
+               "by", "for", "with", "that", "as", "from", "its", "their", "this", "these", "be", "been",
+               "can", "may", "but", "not", "than", "which", "into", "over", "under", "per"}
+
+
+def strip_lead_connective(text: str) -> str:
+    """Remove sentence-initial connectives ('However,', '此外，' ...) from a claim or title."""
+    t = clean_ws(text)
+    for _ in range(3):
+        n = _LEAD_CONNECTIVE_ZH_RE.sub("", t)
+        n = _LEAD_CONNECTIVE_EN_RE.sub("", n)
+        n = clean_ws(n)
+        if n == t:
+            break
+        t = n
+    return t
+
+
+def _cut_title(t: str, max_len: int) -> str:
+    """Cut an over-long headline at a clause or word boundary (no ellipsis)."""
+    best = None
+    for m in re.finditer(r"(?:[;:]\s|,\s|[\uff1b\uff1a\uff0c\u3001])", t[:max_len + 1]):
+        cut = t[:m.start()].strip()
+        if 25 <= len(cut) <= max_len:
+            best = cut
+    if best:
+        return best.rstrip(_TITLE_TRAIL)
+    cut = t[:max_len]
+    if re.search(r"[\u4e00-\u9fff]", cut):
+        return cut.rstrip(_TITLE_TRAIL)
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+        words = cut.split()
+        while len(words) > 4 and words[-1].lower().strip(".,;:()") in _TITLE_STOP:
+            words.pop()
+        cut = " ".join(words)
+    return cut.rstrip(_TITLE_TRAIL)
+
+
+def hygiene_title(text: str, max_len: int = _TITLE_MAX_LEN) -> str:
+    """Normalise a slide headline: no leading connective, no trailing ellipsis or
+    sentence punctuation, at most max_len characters (clause/word boundary cut)."""
+    t = clean_ws(text or "")
+    if not t:
+        return ""
+    t = strip_lead_connective(t)
+    for _ in range(3):
+        t2 = t.rstrip(_TITLE_TRAIL)
+        if t2 == t:
+            break
+        t = t2
+    if len(t) > max_len:
+        t = _cut_title(t, max_len)
+    t = t.rstrip(_TITLE_TRAIL)
+    if t and t[0].islower():
+        w = t.split()[0]
+        # keep gene / molecule tokens such as miR-21, p53 or eDNA as written
+        if not (any(ch.isupper() for ch in w[1:]) or any(ch.isdigit() for ch in w)):
+            t = t[0].upper() + t[1:]
+    return t
+
+
 def _first_clause(text: str, max_len: int = 95) -> str:
     """Claim-style title: prefer the main clause of a sentence."""
     t = clean_ws(text)
@@ -342,10 +421,7 @@ def _schematic_caption(cap: dict) -> bool:
 
 def _claim_title_from_sentence(sent: str, max_len: int = 95) -> str:
     t = _first_clause(sent, max_len)
-    t = t.strip().rstrip("\u3002\uff0e.\uff1b;\uff0c, ")
-    if not t:
-        return ""
-    return t[0].upper() + t[1:]
+    return hygiene_title(t, max_len)
 
 
 _NOTES_EN = {
@@ -893,6 +969,30 @@ def draft_spec(structure: dict, crops: list[dict], constraints: dict, case_id: s
             add({"role": "section", "title": _label(lang, "backup", len(slides) - exact_target + 1), "bullets": [],
                  "notes": _label(lang, "backup_notes"), "evidence": [], "claim_type": "context"})
 
+    # --- title hygiene + duplicate guard (the paper title slide keeps the literal title) ----
+    seen_titles: dict = {}
+    for sl in slides:
+        if sl.get("role") == "title":
+            seen_titles[clean_ws(sl.get("title", "")).lower()] = True
+            continue
+        t = hygiene_title(sl.get("title", ""), _TITLE_MAX_LEN) or clean_ws(sl.get("title", ""))
+        if t.lower() in seen_titles:
+            fig = sl.get("figure") or sl.get("table") or {}
+            label = fig.get("label") or ""
+            pref = "%s: %s" % (label, t) if label and label.lower() not in t.lower() else ""
+            if pref and pref.lower() not in seen_titles:
+                t = pref
+            else:
+                n = 2
+                cand = "%s (%d)" % (t, n)
+                while cand.lower() in seen_titles:
+                    n += 1
+                    cand = "%s (%d)" % (t, n)
+                t = cand
+        if t:
+            sl["title"] = t
+            seen_titles[t.lower()] = True
+
     # --- transitions & source lines in notes -----------------------------------
     for i, sl in enumerate(slides):
         nxt = slides[i + 1]["title"] if i + 1 < len(slides) else ""
@@ -951,8 +1051,13 @@ def validate_spec(spec: dict) -> dict:
         t = clean_ws(sl.get("title", ""))
         if not t:
             errors.append("slide %d has an empty title" % i)
-        elif len(t) > 140:
-            warnings.append("slide %d title is long (%d chars) - fit engine will shrink it" % (i, len(t)))
+        elif len(t) > _TITLE_MAX_LEN:
+            warnings.append("slide %d title is long (%d chars; keep <= %d)" % (i, len(t), _TITLE_MAX_LEN))
+        if t and sl.get("role") != "title":
+            if t.rstrip().endswith(("\u2026", "...")):
+                warnings.append("slide %d title ends with an ellipsis - write a complete headline" % i)
+            if strip_lead_connective(t) != t:
+                warnings.append("slide %d title starts with a sentence connective" % i)
         if t and t.lower() in seen_titles:
             warnings.append("slide %d title duplicates slide %d: %r" % (i, seen_titles[t.lower()], t[:60]))
         if t:

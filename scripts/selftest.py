@@ -411,6 +411,10 @@ def test_end_to_end_synthetic():
         assert os.path.exists(os.path.join(out, "deck.pptx"))
         for k in ("deck", "evidence_map", "slide_outline", "speaker_notes", "validation_report"):
             assert k in res and res[k], k
+        # verifiable top-level aliases (P0-4): rendering hashes, notes summary, changes, provenance
+        assert res["notes"]["file"] == "speaker_notes.md" and res["notes"]["slides"] == res["slide_count"]
+        assert res["changes"] == res["change_log"] and res["provenance"]["sources"]
+        assert res["rendering"]["deck_sha256"] == hashlib.sha256(open(os.path.join(out, "deck.pptx"), "rb").read()).hexdigest()
         ev = json.load(open(os.path.join(out, "evidence_map.json"), encoding="utf-8"))
         assert ev["counts"]["unverified"] == 0, ev["counts"]
         prs = Presentation(os.path.join(out, "deck.pptx"))
@@ -527,6 +531,295 @@ def test_chinese_draft_and_exact_slides():
     assert v2["ok"], v2["errors"]
 
 
+# --------------------------------------------------------------------------
+# P0 hardening: title hygiene / CJK EA fonts / contract bare fields /
+# keep-out zones / rendered-PDF geometry audit / result.json aliases
+# --------------------------------------------------------------------------
+def test_title_hygiene():
+    h = S.hygiene_title
+    assert h("However, biochar reduced Cd by 38%.") == "Biochar reduced Cd by 38%"
+    assert h("Moreover, the effect persisted in both seasons (Fig. 2).") == "The effect persisted in both seasons (Fig. 2)"
+    assert h("\u6b64\u5916\uff0c\u751f\u7269\u70ad\u4f7f\u7a3b\u7c73\u9549\u542b\u91cf\u964d\u4f4e 38%\u3002") == "\u751f\u7269\u70ad\u4f7f\u7a3b\u7c73\u9549\u542b\u91cf\u964d\u4f4e 38%"
+    assert h("\u603b\u4e4b\uff0c\u751f\u7269\u70ad\u53ef\u4ee5\u964d\u4f4e\u7a3b\u7c73\u9549\u79ef\u7d2f\u3002") == "\u751f\u7269\u70ad\u53ef\u4ee5\u964d\u4f4e\u7a3b\u7c73\u9549\u79ef\u7d2f"
+    assert h("Overall, miR-21 was upregulated in tumours.") == "miR-21 was upregulated in tumours"
+    long_en = ("However, this sentence keeps going and going with many words to describe the effect of biochar "
+               "on cadmium accumulation in rice grains across two seasons and four doses")
+    t = h(long_en)
+    assert len(t) <= 95 and not t.endswith("\u2026") and t.startswith("This"), t
+    long_zh = "\u7136\u800c\uff0c" + "\u9ad8\u5242\u91cf\u5904\u7406\u5728\u4e24\u6b21\u7530\u95f4\u8bd5\u9a8c\u4e2d\u90fd\u663e\u8457\u964d\u4f4e\u4e86\u7a3b\u7c73\u9549\u542b\u91cf\uff0c" * 4 + "\u3002"
+    z = h(long_zh)
+    assert len(z) <= 95 and not z.endswith(("\u2026", "\u3002", "\uff0c")), z
+    assert S._claim_title_from_sentence("However, biochar reduced Cd by 38% (Fig. 1).") == "Biochar reduced Cd by 38%"
+    c2 = S._claim_title_from_sentence("We hypothesised that " + "very long claim about biochar " * 8)
+    assert len(c2) <= 95 and not c2.endswith("\u2026"), c2
+    spec = _mini_spec()
+    spec["slides"][1]["title"] = "However, this title was cut \u2026"
+    v = S.validate_spec(spec)
+    assert any("ellipsis" in w for w in v["warnings"]), v["warnings"]
+    assert any("connective" in w for w in v["warnings"]), v["warnings"]
+
+
+def test_contract_bare_field_shapes():
+    con = C.find_contract({"output_contract": {"required_fields": ["deck", "evidence_map", "summary"]}}, "")
+    assert [i["name"] for i in con["items"]] == ["deck", "evidence_map", "summary"], con["items"]
+    assert all(i.get("field_only") for i in con["items"])
+    con2 = C.find_contract({"output_contract": {"deck": True, "evidence_map": True, "summary": True,
+                                                  "custom_metric": True}}, "")
+    assert [i["name"] for i in con2["items"]] == ["deck", "evidence_map", "summary", "custom_metric"]
+    con3 = C.find_contract({"output_contract": {"required_fields": ["deck", "summary"],
+                                                  "fields": {"deck": {"file": "deck.pptx"}}}}, "")
+    assert [(i["name"], i["file"]) for i in con3["items"]] == [("deck", "deck.pptx"), ("summary", None)]
+    con4 = C.find_contract({"output_contract": {"summary": "contract prose is metadata, not a field",
+                                                  "deck": {"file": "deck.pptx"}}}, "")
+    assert [i["name"] for i in con4["items"]] == ["deck"], con4["items"]
+    d = _tmp()
+    try:
+        for f in ("deck.pptx", "evidence_map.json", "evidence_map.md", "speaker_notes.md", "slide_outline.json",
+                  "validation_report.json", "self_check.md"):
+            open(os.path.join(d, f), "wb").write(b"x")
+        canonical = {"deck_abs": os.path.join(d, "deck.pptx"), "evidence_map_abs": os.path.join(d, "evidence_map.json"),
+                     "evidence_map_md_abs": os.path.join(d, "evidence_map.md"),
+                     "speaker_notes_md_abs": os.path.join(d, "speaker_notes.md"),
+                     "outline_abs": os.path.join(d, "slide_outline.json"),
+                     "validation_abs": os.path.join(d, "validation_report.json"),
+                     "self_check_md_abs": os.path.join(d, "self_check.md"),
+                     "previews_abs": [], "outline": {"slides": []}, "status": "complete", "case_id": "c1",
+                     "summary": "a summary", "evidence_map_rel": "evidence_map.json",
+                     "speaker_notes_rel": "speaker_notes.md", "outline_rel": "slide_outline.json",
+                     "validation_rel": "validation_report.json", "deck_rel": "deck.pptx",
+                     "rendering": {"renderer": "x", "pages": 3}, "slide_briefs": [{"index": 1}]}
+        cc, mirrored = C.materialize(con2, d, canonical)
+        assert cc["ok"], cc
+        assert mirrored["deck"] == "deck.pptx" and mirrored["summary"] == "a summary"
+        assert mirrored["custom_metric"] is None and cc["warnings"], (mirrored, cc["warnings"])
+        res = C.build_result("c1", con2, mirrored, canonical)
+        assert res["custom_metric"] is None and res["deck"] == "deck.pptx"
+        assert res["rendering"] == {"renderer": "x", "pages": 3}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_ea_font_injection():
+    spec = {"schema_version": "p2s-slide-spec/v1", "case_id": "zh-ea", "language": "zh", "deck_title": "\u4e2d\u6587\u6d4b\u8bd5",
+            "max_slides": 2, "slides": [
+                {"id": "S01", "role": "title", "title": "\u4e2d\u6587\u6d4b\u8bd5\u6807\u9898",
+                 "subtitle": [{"text": "\u5f20\u4e09 2026"}], "bullets": [],
+                 "notes": {"say": "\u5f00\u573a\u5148\u4ecb\u7ecd\u8bba\u6587\u9898\u76ee\u4e0e\u7814\u7a76\u95ee\u9898\uff0c\u5e76\u7ed9\u51fa\u6c47\u62a5\u8def\u7ebf\u3002", "transition": "", "qa": []},
+                 "evidence": []},
+                {"id": "S02", "role": "closing", "title": "\u7ed3\u8bba\u4e0e\u8981\u70b9",
+                 "bullets": [{"text": "\u9ad8\u5242\u91cf\u5904\u7406\u4f7f\u9549\u964d\u4f4e 38%\uff08\u56fe1\uff09", "level": 0}],
+                 "notes": {"say": "\u603b\u7ed3\u552f\u4e00\u7684\u8981\u70b9\u5e76\u9080\u8bf7\u63d0\u95ee\uff0c\u56de\u7b54\u53ef\u80fd\u7684\u7591\u95ee\u3002", "transition": "", "qa": []},
+                 "evidence": []}]}
+    d = _tmp()
+    try:
+        out = os.path.join(d, "deck.pptx")
+        rep = B.build_deck(spec, out)
+        assert rep.get("ea_font"), rep.get("ea_font_source")
+        pkg = E.Pptx.open(out)
+        n_cjk = n_ea = 0
+        for part in pkg.slide_parts():
+            for r in pkg.tree(part).iter(E.A("r")):
+                t = r.find(E.A("t"))
+                txt = (t.text or "") if t is not None else ""
+                if not E._has_cjk(txt):
+                    continue
+                n_cjk += 1
+                rpr = r.find(E.A("rPr"))
+                ea = rpr.find(E.A("ea")) if rpr is not None else None
+                if ea is not None and ea.get("typeface"):
+                    n_ea += 1
+                assert rpr is not None and rpr.get("lang") == "zh-CN", (txt, None if rpr is None else rpr.attrib)
+        assert n_cjk == n_ea and n_cjk >= 3, (n_cjk, n_ea)
+        ol = V.deck_outline(out)
+        assert ol["cjk"]["cjk_runs"] == n_cjk and ol["cjk"]["cjk_runs_with_ea"] == n_ea, ol["cjk"]
+        val = V.validate_all(ol, spec, None, None, rep, {"max_slides": 2}, None, None)
+        assert any(c["id"] == "ea_font_present" and c["ok"] is True for c in val["checks"]), val["checks"]
+        # an English-only deck reports the check as skipped
+        en = _mini_spec()
+        en_out = os.path.join(d, "en.pptx")
+        B.build_deck(en, en_out)
+        val_en = V.validate_all(V.deck_outline(en_out), en, None, None, None, {"max_slides": 6}, None, None)
+        assert any(c["id"] == "ea_font_present" and c["ok"] == "skip" for c in val_en["checks"])
+        # a CJK run stripped of its <a:ea> must fail the check
+        pkg2 = E.Pptx.open(out)
+        part = pkg2.slide_parts()[1]
+        removed = False
+        for r in pkg2.tree(part).iter(E.A("r")):
+            rpr = r.find(E.A("rPr"))
+            ea = rpr.find(E.A("ea")) if rpr is not None else None
+            if ea is not None:
+                rpr.remove(ea)
+                removed = True
+                break
+        assert removed
+        pkg2.touch(part)
+        bad = os.path.join(d, "bad.pptx")
+        pkg2.save(bad)
+        val2 = V.validate_all(V.deck_outline(bad), spec, None, None, rep, {"max_slides": 2}, None, None)
+        assert any(c["id"] == "ea_font_present" and c["ok"] is False for c in val2["checks"]), val2["checks"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_decorative_keepouts():
+    tpl = E.default_template()
+    mp = tpl.master_parts()[0]
+    xml = tpl.parts[mp].decode("utf-8")
+    shapes = ('<p:sp><p:nvSpPr><p:cNvPr id="900" name="Footer Bar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+              '<p:spPr><a:xfrm><a:off x="0" y="6720000"/><a:ext cx="12192000" cy="138000"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+              '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>'
+              '<p:sp><p:nvSpPr><p:cNvPr id="901" name="Full Background"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+              '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>')
+    assert "</p:spTree>" in xml
+    tpl.set_part(mp, xml.replace("</p:spTree>", shapes + "</p:spTree>"))
+    d = _tmp()
+    try:
+        p = os.path.join(d, "tpl.pptx")
+        tpl.save(p)
+        ko = E.Pptx.open(p).decorative_keepouts()
+        assert set(ko["by_layout"]) == set(E.Pptx.open(p).layout_parts())
+        for lp, zones in ko["by_layout"].items():
+            names = [z["name"] for z in zones]
+            assert "Footer Bar" in names and "Full Background" not in names, (lp, names)
+            zb = [z for z in zones if z["name"] == "Footer Bar"][0]
+            assert zb["rect_pt"] == [0.0, 529.1, 960.0, 540.0], zb
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _geom_pages():
+    return [
+        {"width": 400.0, "height": 300.0, "lines": [
+            {"bbox": (50, 40, 200, 56), "text": "Claim line alpha", "block": 0, "size": 12.0},
+            {"bbox": (150, 40, 260, 56), "text": "Claim line beta", "block": 1, "size": 12.0},
+            {"bbox": (50, 41, 140, 57), "text": "Second line same block", "block": 0, "size": 12.0},
+            {"bbox": (50, 200, 120, 210), "text": "tiny footnote", "block": 2, "size": 6.0},
+            {"bbox": (360, 150, 420, 162), "text": "runs off the edge", "block": 3, "size": 10.0},
+            {"bbox": (50, 250, 220, 262), "text": "bad \ufffd glyph", "block": 4, "size": 10.0},
+            {"bbox": (50, 294, 150, 306), "text": "ACME footer text", "block": 5, "size": 9.0},
+            {"bbox": (60, 270, 200, 290), "text": "text over the footer bar", "block": 6, "size": 10.0},
+        ]},
+        {"width": 400.0, "height": 300.0, "lines": []},
+    ]
+
+
+def test_pdf_geometry_audit():
+    """Pure-logic audit test: geometry comes from a fabricated page list (no PDF backend needed)."""
+    import p2s_pdfqa as Q
+    orig = Q.extract_pages
+    keepouts = [[{"name": "Footer Bar", "rect_pt": [0.0, 280.0, 400.0, 296.0]}], []]
+    try:
+        Q.extract_pages = lambda path: ("pymupdf", _geom_pages())
+        rec = Q.audit_pdf("fake.pdf", keepouts_per_page=keepouts, template_texts=["ACME footer text"])
+        c = rec["counts"]
+        assert rec["engine"] == "pymupdf" and rec["pages"] == 2 and rec["page_size_pt"] == [400.0, 300.0]
+        # alpha (block 0) overlaps beta (block 1); "same block" line does not overlap others
+        assert c["overlaps"] == 1 and rec["overlaps"][0]["a"] == "Claim line alpha", rec["overlaps"]
+        assert c["overflows"] == 1 and "runs off" in rec["overflows"][0]["text"], rec["overflows"]
+        # the template's own footer sits below the page edge: whitelisted, not an overflow
+        assert c["template_overflows"] == 1 and c["template_lines_whitelisted"] == 1
+        assert c["missing_glyphs"] == 1 and "\ufffd" in rec["missing_glyphs"][0]["text"]
+        assert c["small_font_lines"] == 1 and rec["small_font_lines"][0]["pt"] == 6.0 and rec["min_font_pt"] == 6.0
+        assert c["blank_pages"] == 1 and rec["blank_pages"] == [2]
+        assert rec["keepouts_checked"] and c["keepout_hits"] == 1 and rec["keepout_hits"][0]["keepout"] == "Footer Bar"
+        # poppler-bbox mode has no font sizes -> min_font_pt stays None
+        Q.extract_pages = lambda path: ("poppler-bbox", _geom_pages())
+        rec2 = Q.audit_pdf("fake.pdf", keepouts_per_page=keepouts, template_texts=["ACME footer text"])
+        assert rec2["engine"] == "poppler-bbox" and rec2["min_font_pt"] is None and not rec2["small_font_lines"]
+        # no backend -> empty record, never an exception
+        Q.extract_pages = lambda path: (None, [])
+        rec3 = Q.audit_pdf("fake.pdf")
+        assert rec3["engine"] is None and rec3["counts"] == {}
+    finally:
+        Q.extract_pages = orig
+
+
+def test_poppler_bbox_parser():
+    import p2s_pdfqa as Q
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><doc>'
+           '<page width="960.000" height="540.000"><flow><block xMin="50" yMin="40" xMax="200" yMax="60">'
+           '<line xMin="50" yMin="40" xMax="200" yMax="58"><word xMin="50" yMin="40" xMax="80" yMax="58">Hello</word>'
+           '<word xMin="85" yMin="40" xMax="120" yMax="58">world</word></line>'
+           '<line xMin="50" yMin="62" xMax="150" yMax="78"><word xMin="50" yMin="62" xMax="150" yMax="78">Second</word></line>'
+           '</block></flow></page></doc></body></html>')
+    pages = Q.parse_poppler_bbox(xml)
+    assert len(pages) == 1 and pages[0]["width"] == 960.0 and pages[0]["height"] == 540.0
+    lines = pages[0]["lines"]
+    assert len(lines) == 2 and lines[0]["text"] == "Hello world" and lines[1]["text"] == "Second"
+    assert lines[0]["bbox"] == (50.0, 40.0, 200.0, 58.0) and lines[0]["block"] == 0 == lines[1]["block"]
+    assert lines[0]["size"] is None
+
+
+def test_pdf_geometry_reportlab():
+    try:
+        from reportlab.pdfgen import canvas
+    except Exception:
+        raise SkipTest("reportlab not installed")
+    import p2s_pdfqa as Q
+    if Q._fitz_module() is None:
+        raise SkipTest("PyMuPDF not installed")
+    d = _tmp()
+    try:
+        p = os.path.join(d, "geom.pdf")
+        c = canvas.Canvas(p, pagesize=(400, 300))
+        c.setFont("Helvetica", 10); c.drawString(360, 100, "runs off the right edge of the page")
+        c.setFont("Helvetica", 6); c.drawString(50, 200, "tiny footnote text")
+        c.setFont("Helvetica", 10); c.drawString(50, 0.5, "ACME footer text")
+        c.showPage()
+        c.showPage()
+        c.save()
+        rec = Q.audit_pdf(p, template_texts=["ACME footer text"])
+        assert rec["engine"] == "pymupdf" and rec["pages"] == 2
+        assert rec["counts"]["overflows"] == 1 and rec["counts"]["template_overflows"] == 1, rec["counts"]
+        assert rec["counts"]["small_font_lines"] == 1 and rec["counts"]["blank_pages"] == 1, rec["counts"]
+        assert rec["min_font_pt"] == 6.0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_geometry_validation_checks():
+    d = _tmp()
+    try:
+        spec = _mini_spec()
+        out = os.path.join(d, "deck.pptx")
+        rep = B.build_deck(spec, out)
+        outline = V.deck_outline(out)
+        clean_geom = {"engine": "pymupdf", "pages": 3, "page_size_pt": [960.0, 540.0], "keepouts_checked": True,
+                      "min_font_pt": 12.0, "overlaps": [], "overflows": [], "template_overflows": [],
+                      "keepout_hits": [], "blank_pages": [], "missing_glyphs": [], "small_font_lines": [],
+                      "counts": {"lines": 20, "overlaps": 0, "overflows": 0, "template_overflows": 0,
+                                 "keepout_hits": 0, "blank_pages": 0, "missing_glyphs": 0,
+                                 "small_font_lines": 0, "template_lines_whitelisted": 0}}
+        rm_ok = {"ok": True, "renderer": "test", "pdf": "deck.pdf", "previews": ["a.png"] * 3, "pages": 3,
+                 "png_backend": "test", "geometry": clean_geom}
+        val = V.validate_all(outline, spec, None, rm_ok, rep, {"max_slides": 6}, None, None)
+        ids = {c["id"]: c["ok"] for c in val["checks"]}
+        for cid in ("render_no_text_overlap", "render_no_boundary_overflow", "render_keepout_clear",
+                    "render_pages_nonblank", "render_page_count", "render_no_missing_glyphs", "render_min_font_ok"):
+            assert ids.get(cid) is True, (cid, ids.get(cid))
+        bad = dict(clean_geom, overlaps=[{"page": 1, "ratio": 0.4, "a": "x", "b": "y"}],
+                   overflows=[{"page": 2, "text": "z"}], keepout_hits=[{"page": 1, "text": "t", "keepout": "Footer Bar"}],
+                   blank_pages=[3], missing_glyphs=[{"page": 1, "text": "?"}],
+                   small_font_lines=[{"page": 1, "pt": 6.0, "text": "tiny"}],
+                   counts={"lines": 20, "overlaps": 1, "overflows": 1, "template_overflows": 0, "keepout_hits": 1,
+                           "blank_pages": 1, "missing_glyphs": 1, "small_font_lines": 1, "template_lines_whitelisted": 0})
+        rm_bad = dict(rm_ok, geometry=bad)
+        val2 = V.validate_all(outline, spec, None, rm_bad, rep, {"max_slides": 6}, None, None)
+        failed = set(val2["failed_ids"])
+        for cid in ("render_no_text_overlap", "render_no_boundary_overflow", "render_keepout_clear",
+                    "render_pages_nonblank", "render_no_missing_glyphs", "render_min_font_ok"):
+            assert cid in failed, (cid, failed)
+        assert val2["status"] == "partial"
+        # page-count mismatch fails render_page_count
+        rm_pages = dict(rm_ok, geometry=dict(clean_geom, pages=2))
+        val3 = V.validate_all(outline, spec, None, rm_pages, rep, {"max_slides": 6}, None, None)
+        assert "render_page_count" in val3["failed_ids"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_render_helpers():
     assert R.find_soffice() is None or isinstance(R.find_soffice(), str)
     assert R.find_powerpoint() is None or isinstance(R.find_powerpoint(), str)
@@ -547,6 +840,8 @@ def test_render_if_available(enable_render=False):
             raise SkipTest("no office renderer available: %s" % (m.get("errors") or [])[:1])
         assert m["pages"] == 3 and len(m["previews"]) == 3
         assert os.path.exists(os.path.join(d, m["pdf"]))
+        assert m["previews_count"] == 3 and m["deck_sha256"] and m["pdf_sha256"]
+        assert m["deck_sha256"] == hashlib.sha256(open(out, "rb").read()).hexdigest()
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -568,6 +863,14 @@ def main():
     check("e2e: markdown fallback input (no PDF) -> partial deck", test_markdown_input_fallback)
     check("e2e: corrupt PDF -> honest blocked result.json", test_blocked_on_corrupt_pdf)
     check("spec: Chinese paper draft + exact slide count", test_chinese_draft_and_exact_slides)
+    check("spec: title hygiene (connectives, ellipsis, length, zh punctuation)", test_title_hygiene)
+    check("contract: bare required_fields / boolean flags + null mirroring", test_contract_bare_field_shapes)
+    check("build: CJK runs get <a:ea> typeface + zh-CN lang; validator fails when stripped", test_ea_font_injection)
+    check("pptx engine: master/layout decorative keep-out zones", test_decorative_keepouts)
+    check("pdfqa: overlap / overflow / keep-out / blank / glyph / min-font logic", test_pdf_geometry_audit)
+    check("pdfqa: poppler-notation bbox XML parser", test_poppler_bbox_parser)
+    check("pdfqa: real PDF audit with PyMuPDF (optional)", test_pdf_geometry_reportlab)
+    check("validate: rendered-PDF geometry checks pass / fail as expected", test_geometry_validation_checks)
     check("render: backend detection helpers", test_render_helpers)
     check("render: office renderer end-to-end (optional)", lambda: test_render_if_available(enable_render))
 

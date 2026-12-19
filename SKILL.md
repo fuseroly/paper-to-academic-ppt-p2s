@@ -87,31 +87,46 @@ text, every quote is verified against the extracted text.
    methods, results in document order (one claim per figure/table/section,
    caption used only when no unused citing sentence exists), discussion,
    limitations, conclusion; the slide budget follows `max_slides` /
-   `exact_slides`. Each slide carries its evidence entries (type, ref, page,
-   quote) and structured notes (`say`, `transition`, `qa`).
+   `exact_slides`. Drafted headlines are normalised: no leading connectives
+   ("However,", "此外，"), no trailing ellipsis or sentence punctuation, at
+   most 95 characters, no duplicated titles. Each slide carries its evidence
+   entries (type, ref, page, quote) and structured notes (`say`, `transition`,
+   `qa`).
 4. **build** - fill the template: pick the best layout by role and placeholder
    classes, fill title / subtitle / bullets / picture / caption, shrink text
    only when it would overflow (down to 12 pt, recorded), remove unused
    placeholders, adapt starting-deck slides in place, write speaker notes
-   through a notes master with its own theme copy.
+   through a notes master with its own theme copy. Runs that contain CJK
+   characters get `lang="zh-CN"` and an explicit `<a:ea typeface="..."/>`
+   (theme EA font -> installed Microsoft YaHei / SimSun / Noto Sans CJK SC /
+   ... -> warning), also on untouched starting-deck runs.
 5. **render** - export `deck.pdf` and `previews/slide-NN.png` through
    PowerPoint COM (Windows), LibreOffice `soffice --headless`, or by
-   rasterising an existing PDF. If no renderer exists the run stays honest:
-   status `partial`, render checks failed, reason recorded in
-   `uncertainties.json` / `result.json`.
+   rasterising an existing PDF; record deck/PDF sha256. When a PDF exists it
+   is audited for geometry (`render_manifest.json["geometry"]`): text
+   overlapping text from another text block, text beyond the page edges,
+   slide text colliding with master/layout decorative shapes (keep-out zones),
+   blank pages, replacement glyphs, and the smallest rendered font size.
+   Text the template draws itself (footer) is whitelisted. If no renderer
+   exists the run stays honest: status `partial`, render checks failed,
+   reason recorded in `uncertainties.json` / `result.json`.
 6. **evidence** - verify every quote (exact / normalized / fuzzy / missing) and
    every number on the slides (must occur in the paper text; the title-slide
    meta line is excluded) -> `evidence_map.json` + `evidence_map.md`.
-7. **validate** - 20 deterministic checks (deck readable, slide count vs spec
-   and limit, titles, notes presence and notes-not-slide-copy, placeholder
-   prompts, empty placeholders, figures embedded, overflow estimate, evidence,
-   numbers, render PDF + previews, template preserved, starting deck adapted,
-   fonts available, python-pptx independent readback, output contract,
-   deliverable files) -> `validation_report.json` + `self_check.md`.
+7. **validate** - deterministic checks (deck readable, slide count vs spec
+   and limit, titles, notes presence and notes-not-slide-copy, CJK `<a:ea>`
+   fonts, placeholder prompts, empty placeholders, figures embedded, overflow
+   estimate, evidence, numbers, render PDF + previews + rendered-PDF geometry
+   (overlap / boundary / keep-out / blank page / page count / missing glyphs /
+   min font 8 pt), template preserved, starting deck adapted, fonts available,
+   python-pptx independent readback, output contract, deliverable files) ->
+   `validation_report.json` + `self_check.md`.
 8. **contract + result** - mirror every `output_contract` item to the exact
    file name and field it asks for, write `result.json` with `case_id`,
-   `status`, `summary`, `sources`, `uncertainties`, `change_log`, all contract
-   fields and artifact paths.
+   `status`, `summary`, `sources`, `uncertainties`, `change_log`, verifiable
+   top-level `rendering` (`renderer`, `pages`, `previews`, `deck_sha256`,
+   `pdf_sha256`, geometry counts), `notes`, `changes`, `provenance`, all
+   contract fields and artifact paths (contract fields with the same name win).
 
 ## Outputs (in `--output`, default `/app/output`)
 
@@ -122,9 +137,9 @@ text, every quote is verified against the extracted text.
 | `evidence_map.json` / `evidence_map.md` | per-slide claim -> paper locator (figure/table/section/page), quote, verification match |
 | `slide_outline.json` | per-slide briefs: role, claim type, title, bullets, source refs, notes summary |
 | `speaker_notes.md` / `speaker_notes.json` | SAY / TRANSITION / IF ASKED / SOURCE per slide |
-| `validation_report.json` / `self_check.md` | the 20 checks with PASS/FAIL/SKIP and details |
-| `result.json` | `case_id`, `status` (complete / partial / blocked), `summary`, `sources`, `uncertainties`, `change_log`, contract fields, artifacts |
-| `render_manifest.json`, `build_report.json`, `contract_check.json`, `uncertainties.json`, `change_log.jsonl`, `source_manifest.json` | renderer used, per-slide build record, contract mirroring, honest limits, change log, sha256 of inputs |
+| `validation_report.json` / `self_check.md` | the checks with PASS/FAIL/SKIP and details |
+| `result.json` | `case_id`, `status` (complete / partial / blocked), `summary`, `sources`, `uncertainties`, `change_log`, `rendering` (hashes + geometry), `notes`, `changes`, `provenance`, contract fields, artifacts |
+| `render_manifest.json`, `build_report.json`, `contract_check.json`, `uncertainties.json`, `change_log.jsonl`, `source_manifest.json` | renderer + hashes + rendered-PDF geometry audit, per-slide build record (incl. CJK EA font), contract mirroring, honest limits, change log, sha256 of inputs |
 
 Working files in `--workdir` (default `/app/work`): `paper_text.json/.txt`,
 `paper_structure.json`, `figures/`, `slide_spec.json`.
@@ -136,7 +151,9 @@ verifiable and inside the template. To improve it, edit
 `<workdir>/slide_spec.json` (schema in `references/slide_spec_schema.md`) and
 re-run with `--spec`:
 
-* change a `title` into a claim-style headline (say what the slide shows);
+* change a `title` into a claim-style headline (say what the slide shows); keep
+  it under ~95 characters as a complete phrase - no leading "However," / "此外，"
+  and no trailing "..." (drafted titles are already normalised this way);
 * merge / drop bullets, keep at most 4-5 per slide; move details to notes;
 * reorder slides by changing the `slides` list order;
 * add `{"role": "figure", "figure": {"png": ..., "label": "Fig. 2", "caption": ...}}`
@@ -180,7 +197,11 @@ ends `partial` instead of `complete`.
 | template lacks picture layout | two-column bullets/picture layout, else textbox picture + caption below |
 | starting deck has more slides than spec | extra trailing slides removed; design shapes on kept slides preserved |
 | text too long for its box | shrink to 12 pt minimum, then overflow flagged in validation |
+| rendered PDF has overlapping text, text off-page, text over a master footer bar, a blank page, a missing glyph or text below 8 pt | the matching `render_*` check fails -> `partial`; page and snippet go to `uncertainties.json` |
+| template footer itself sits on the page edge / in a keep-out band | recognised through the master/layout text and whitelisted, not a failure |
+| CJK text and no CJK font installed | theme EA font -> installed CJK font (`Microsoft YaHei`, `SimSun`, `Noto Sans CJK SC`, ...) -> theme font kept with a `build_report` warning |
 | no office renderer | `partial`, render checks failed, `render_manifest.json` explains |
+| no PDF geometry backend (no PyMuPDF / poppler `-bbox-layout`) | geometry checks are omitted; render checks still apply |
 | python-pptx not installed | cross-check skipped (not failed) |
 | `output_contract` missing | canonical outputs are still written, `contract.present=false` |
 
@@ -188,12 +209,15 @@ ends `partial` instead of `complete`.
 
 `deck_readable`, `slide_count_matches_spec`, `slide_count_within_limit`,
 `slide_count_exact`, `every_slide_has_title`, `speaker_notes_present`,
-`notes_not_slide_copy`, `no_placeholder_prompts`, `no_empty_placeholders`,
-`figures_embedded`, `no_text_overflow_estimate`, `evidence_quotes_verified`,
-`numbers_traceable_to_paper`, `render_pdf`, `render_previews`,
-`template_preserved`, `starting_deck_adapted`, `fonts_available`,
-`python_pptx_crosscheck`, `output_contract`, `deliverable_files`.
-`status` is `complete` only when no check failed; otherwise `partial`.
+`notes_not_slide_copy`, `ea_font_present`, `no_placeholder_prompts`,
+`no_empty_placeholders`, `figures_embedded`, `no_text_overflow_estimate`,
+`evidence_quotes_verified`, `numbers_traceable_to_paper`, `render_pdf`,
+`render_previews`, `render_no_text_overlap`, `render_no_boundary_overflow`,
+`render_keepout_clear`, `render_pages_nonblank`, `render_page_count`,
+`render_no_missing_glyphs`, `render_min_font_ok`, `template_preserved`,
+`starting_deck_adapted`, `fonts_available`, `python_pptx_crosscheck`,
+`output_contract`, `deliverable_files`. `status` is `complete` only when no
+check failed; otherwise `partial` (skipped checks do not fail).
 
 ## Requirements and compatibility
 
@@ -204,7 +228,11 @@ ends `partial` instead of `complete`.
   LibreOffice or PowerPoint for PDF/PNG rendering. The skill works without any
   of them (degraded, and says so).
 * Fonts: the template's theme fonts are kept; `fonts_available` reports whether
-  they are installed on the current machine.
+  they are installed on the current machine. CJK runs use the theme EA font
+  when present, otherwise an installed CJK font is written as `<a:ea>`.
+* Rendered-PDF geometry audit needs PyMuPDF or poppler `pdftotext -bbox-layout`
+  (font sizes only with PyMuPDF); without either the geometry checks are
+  skipped honestly.
 
 ## Files
 
@@ -225,8 +253,9 @@ scripts/p2s_pdf.py          PDF extraction, section / caption analysis, figure c
 scripts/p2s_spec.py         constraint parsing, deterministic slide-spec drafting
 scripts/p2s_build.py        text fitting, layout scoring, slide filling, deck build
 scripts/p2s_render.py       PDF/PNG rendering via PowerPoint COM / LibreOffice / PDF rasterisers
+scripts/p2s_pdfqa.py        rendered-PDF geometry audit (overlap, boundary, keep-out, blank, glyphs, font size)
 scripts/p2s_evidence.py     quote and number verification, evidence map
-scripts/p2s_validate.py     20 checks, python-pptx cross-check, self-check markdown
-scripts/p2s_contract.py     output_contract parsing, file mirroring, result.json assembly
-scripts/selftest.py         regression suite (16 tests + optional renderer test)
+scripts/p2s_validate.py     checks (incl. rendered-PDF geometry), python-pptx cross-check, self-check markdown
+scripts/p2s_contract.py     output_contract parsing (incl. bare field lists/flags), file mirroring, result.json assembly
+scripts/selftest.py         regression suite (24 tests + optional renderer test)
 ```

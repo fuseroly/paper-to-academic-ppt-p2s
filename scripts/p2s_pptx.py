@@ -21,7 +21,10 @@ Design rules
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 import zipfile
 from xml.sax.saxutils import escape as _esc
 
@@ -199,6 +202,79 @@ def _is_cjk_char(ch: str) -> bool:
 
 def _has_cjk(text: str) -> bool:
     return any(_is_cjk_char(ch) for ch in text)
+
+
+# --------------------------------------------------------------------------
+# Installed fonts / East-Asian (CJK) typeface selection
+# --------------------------------------------------------------------------
+EA_FONT_CANDIDATES = ("Microsoft YaHei", "SimSun", "Noto Sans CJK SC", "Source Han Sans SC",
+                      "WenQuanYi Zen Hei", "PingFang SC", "DengXian")
+_WIN_FONT_STEMS = {"microsoft yahei": "msyh", "simsun": "simsun", "nsimsun": "simsun", "simhei": "simhei",
+                   "dengxian": "deng", "kaiti": "simkai", "fangsong": "simfang",
+                   "microsoft jhenghei": "msjh", "calibri light": "calibril", "calibri": "calibri",
+                   "arial": "arial", "times new roman": "times", "segoe ui": "segoeui"}
+_fonts_cache: dict = {}
+
+
+def installed_fonts() -> tuple[set | None, str]:
+    """Return (lower-cased font family names | None, source) for the current machine."""
+    if "v" in _fonts_cache:
+        return _fonts_cache["v"]
+    res: tuple[set | None, str] = (None, "unavailable")
+    fc = shutil.which("fc-list")
+    if fc:
+        try:
+            out = subprocess.run([fc, ":", "family"], capture_output=True, timeout=30).stdout
+            fams = set()
+            for line in out.decode("utf-8", "replace").splitlines():
+                for f in line.split(","):
+                    if f.strip():
+                        fams.add(f.strip().lower())
+            res = (fams, "fc-list")
+        except Exception:  # noqa: BLE001
+            pass
+    if res[0] is None and os.name == "nt":
+        d = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        if os.path.isdir(d):
+            fams = {os.path.splitext(f)[0].lower() for f in os.listdir(d)}
+            # font file stems -> display family names
+            for disp, stem in _WIN_FONT_STEMS.items():
+                if any(x.startswith(stem) for x in list(fams)):
+                    fams.add(disp)
+            res = (fams, "windows-fonts")
+    _fonts_cache["v"] = res
+    return res
+
+
+def resolve_ea_font(theme_ea: str | None = None) -> tuple[str | None, str]:
+    """Pick the East-Asian typeface for CJK runs.
+
+    Preference: the template theme's EA font (when installed) -> a common
+    installed CJK font -> the theme EA font even if its installation cannot be
+    verified -> None (source 'none', caller warns and keeps the theme font).
+    Returns (typeface | None, source) with source in theme | installed | assumed | none.
+    """
+    names, _src = installed_fonts()
+    theme_ea = (theme_ea or "").strip()
+    usable_theme = theme_ea if (theme_ea and not theme_ea.startswith("+")) else ""
+    if names is None:
+        # installation cannot be probed: trust the theme EA font, else the first common candidate
+        if usable_theme:
+            return usable_theme, "assumed"
+        return EA_FONT_CANDIDATES[0], "assumed"
+    for cand, src in ([(usable_theme, "theme")] if usable_theme else []) + [(c, "installed") for c in EA_FONT_CANDIDATES]:
+        if cand.lower() in names:
+            return cand, src
+    if usable_theme:
+        return usable_theme, "assumed"
+    return None, "none"
+
+
+def default_ea_font() -> str | None:
+    """Cached fallback EA typeface for decks built without build_deck()."""
+    if "ea" not in _fonts_cache:
+        _fonts_cache["ea"] = resolve_ea_font(None)[0]
+    return _fonts_cache["ea"]
 
 
 # --------------------------------------------------------------------------
@@ -514,13 +590,15 @@ def _norm_para(p) -> dict:
     return {"text": str(p), "level": 0}
 
 
-def para_elements(paragraphs, lang: str = "en-US") -> list[ET.Element]:
+def para_elements(paragraphs, lang: str = "en-US", ea_font: str | None = None) -> list[ET.Element]:
     """Build ``<a:p>`` elements from paragraph specs.
 
     Paragraph spec: str or dict with keys
       text (str, supports **bold**), level (int), size (pt), bold/italic (bool),
       color (hex RRGGBB), bullet (None=inherit, False=no bullet, str=char),
-      align ('l'|'ctr'|'r'), space_before/after (pt).
+      align ('l'|'ctr'|'r'), space_before/after (pt), lang (BCP-47), ea_font.
+    Runs that contain CJK characters get ``lang="zh-CN"`` and an explicit
+    ``<a:ea typeface="..."/>`` when ``ea_font`` (or ``spec["ea_font"]``) is set.
     """
     out: list[ET.Element] = []
     for raw in paragraphs or []:
@@ -554,9 +632,12 @@ def para_elements(paragraphs, lang: str = "en-US") -> list[ET.Element]:
             r = ET.SubElement(p, A("r"))
             rpr = ET.SubElement(r, A("rPr"))
             rpr.set("lang", str(spec.get("lang") or lang))
-            if _has_cjk(txt) and not spec.get("lang"):
-                # declare East-Asian language hint on mixed text
-                rpr.set("altLang", "zh-CN")
+            cjk = _has_cjk(txt)
+            if cjk and not spec.get("lang"):
+                # East-Asian language hint: CJK runs are zh-CN, Latin digits stay en-US
+                rpr.set("lang", "zh-CN")
+                if any(ch.isascii() and ch.isalnum() for ch in txt):
+                    rpr.set("altLang", "en-US")
             sz = spec.get("size")
             if sz:
                 rpr.set("sz", str(int(round(float(sz) * 100))))
@@ -568,6 +649,10 @@ def para_elements(paragraphs, lang: str = "en-US") -> list[ET.Element]:
             if col:
                 sf = ET.SubElement(rpr, A("solidFill"))
                 ET.SubElement(sf, A("srgbClr")).set("val", str(col).lstrip("#").upper()[:6])
+            if cjk:
+                face = spec.get("ea_font") or ea_font
+                if face:
+                    ET.SubElement(rpr, A("ea")).set("typeface", str(face))
             ET.SubElement(r, A("t")).text = txt
             if txt[:1].isspace() or txt[-1:].isspace():
                 r.find(A("t")).set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
@@ -589,6 +674,7 @@ class Pptx:
         self._orig: dict[str, bytes | None] = {}
         self._trees: dict[str, ET.Element] = {}
         self._dirty: set[str] = set()
+        self.ea_font: str | None = None   # East-Asian typeface written into CJK runs
         if path:
             self._load(path)
 
@@ -637,6 +723,7 @@ class Pptx:
         other._orig = dict(self._orig)
         other._trees = {}
         other._dirty = set()
+        other.ea_font = self.ea_font
         return other
 
     # ---- raw part helpers ---------------------------------------------
@@ -864,8 +951,8 @@ class Pptx:
 
     # ---- masters / theme ------------------------------------------------
     def theme_fonts(self) -> dict:
-        """Return {'major': str, 'minor': str} latin typefaces from the theme."""
-        out = {"major": "", "minor": ""}
+        """Return theme typefaces: {'major','minor'} latin and {'ea_major','ea_minor'} East-Asian."""
+        out = {"major": "", "minor": "", "ea_major": "", "ea_minor": ""}
         for name in self.parts:
             if re.match(r"^ppt/theme/theme\d+\.xml$", name):
                 try:
@@ -873,10 +960,81 @@ class Pptx:
                 except PptxError:
                     continue
                 for key, tag in (("major", "majorFont"), ("minor", "minorFont")):
-                    el = root.find(".//" + A(tag) + "/" + A("latin"))
+                    parent = root.find(".//" + A(tag))
+                    if parent is None:
+                        continue
+                    el = parent.find(A("latin"))
                     if el is not None and not out[key]:
                         out[key] = el.get("typeface", "")
+                    ea = parent.find(A("ea"))
+                    if ea is not None and not out["ea_" + key]:
+                        out["ea_" + key] = ea.get("typeface", "")
+                    for f in parent.findall(A("font")):
+                        if f.get("script") == "Hans" and not out["ea_" + key]:
+                            out["ea_" + key] = f.get("typeface", "")
         return out
+
+    def decorative_keepouts(self) -> dict:
+        """Non-placeholder master/layout shapes as keep-out zones for slide text.
+
+        Returns {"by_layout": {layout_part: [{"name", "rect_pt": [x0, y0, x1, y1]}]},
+                 "template_texts": [str]}.
+        Full-slide backgrounds (>= 60% of the slide area) are not keep-outs.
+        ``template_texts`` are the texts drawn by the master/layout themselves
+        (footer, conference name...) so rendered-PDF checks can tell them apart
+        from slide text.
+        """
+        sw, sh = self.slide_size()
+        slide_area = float(sw * sh) or 1.0
+
+        def collect(part: str) -> list[dict]:
+            out = []
+            root = self.tree(part)
+            csld = root.find(P("cSld"))
+            sp_tree = csld.find(P("spTree")) if csld is not None else None
+            if sp_tree is None:
+                return out
+            for sp in sp_tree:
+                if _find_ph(sp) is not None:
+                    continue
+                g = _shape_xfrm(sp)
+                if not g:
+                    continue
+                x, y, cx, cy = g
+                if cx <= 0 or cy <= 0 or (float(cx) * float(cy)) >= 0.6 * slide_area:
+                    continue
+                cn = _cNvPr_of(sp)
+                out.append({"name": (cn.get("name") if cn is not None else "") or "",
+                            "rect_pt": [round(x / EMU_PER_PT, 1), round(y / EMU_PER_PT, 1),
+                                        round((x + cx) / EMU_PER_PT, 1), round((y + cy) / EMU_PER_PT, 1)]})
+            return out
+
+        def texts(part: str) -> list[str]:
+            out = []
+            root = self.tree(part)
+            csld = root.find(P("cSld"))
+            sp_tree = csld.find(P("spTree")) if csld is not None else None
+            if sp_tree is not None:
+                for sp in sp_tree:
+                    t = _shape_text(sp)
+                    if t and t.strip():
+                        out.append(t.strip())
+            return out
+
+        master_zones, template_texts = {}, []
+        for mp in self.master_parts():
+            master_zones[mp] = collect(mp)
+            template_texts.extend(texts(mp))
+        by_layout = {}
+        for lp in self.layout_parts():
+            li = self.layout_info(lp)
+            zones = []
+            if li.get("master") and li.get("show_master_sp", True):
+                zones.extend(master_zones.get(li["master"], []))
+            zones.extend(collect(lp))
+            by_layout[lp] = zones
+            template_texts.extend(texts(lp))
+        return {"by_layout": by_layout, "template_texts": template_texts}
 
     # ---- style lookup -----------------------------------------------------
     def effective_size(self, layout_part: str, ph_type: str, level: int = 0) -> float:
@@ -1157,6 +1315,9 @@ class Pptx:
                 return True
         return False
 
+    def _ea_face(self) -> str | None:
+        return self.ea_font or default_ea_font()
+
     def set_paragraphs(self, slide_part: str, shape_id: int, paragraphs) -> bool:
         """Replace the text body of a shape (placeholder or textbox)."""
         el = self.get_shape_el(slide_part, shape_id)
@@ -1170,7 +1331,7 @@ class Pptx:
         for old in list(tx.findall(A("p"))):
             tx.remove(old)
         lang = "en-US"
-        for p in para_elements(paragraphs, lang=lang):
+        for p in para_elements(paragraphs, lang=lang, ea_font=self._ea_face()):
             tx.append(p)
         self.touch(slide_part)
         return True
@@ -1186,10 +1347,54 @@ class Pptx:
             # drop trailing empty paragraphs so appended text starts cleanly
             if not list(p.findall(A("r"))):
                 tx.remove(p)
-        for p in para_elements(paragraphs):
+        for p in para_elements(paragraphs, ea_font=self._ea_face()):
             tx.append(p)
         self.touch(slide_part)
         return True
+
+    def ensure_ea_fonts(self, face: str | None = None) -> int:
+        """Give every CJK run on every slide an explicit <a:ea> typeface (and zh-CN lang).
+
+        Covers runs that came with the starting deck / template untouched, not
+        just the runs written by set_paragraphs.  Returns the number of runs fixed.
+        """
+        face = face or self.ea_font or default_ea_font()
+        if not face:
+            return 0
+        fixed = 0
+        for part in self.slide_parts():
+            root = self.tree(part)
+            changed = False
+            for r in root.iter(A("r")):
+                t = r.find(A("t"))
+                txt = (t.text or "") if t is not None else ""
+                if not _has_cjk(txt):
+                    continue
+                rpr = r.find(A("rPr"))
+                if rpr is None:
+                    rpr = ET.Element(A("rPr"))
+                    r.insert(0, rpr)
+                run_changed = False
+                if rpr.find(A("ea")) is None:
+                    ea = ET.Element(A("ea"))
+                    ea.set("typeface", face)
+                    # schema order: ... latin, ea, cs, sym, hlinkClick ...
+                    idx = len(list(rpr))
+                    for i, ch in enumerate(list(rpr)):
+                        if _local(ch.tag) in ("cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"):
+                            idx = i
+                            break
+                    rpr.insert(idx, ea)
+                    run_changed = True
+                if rpr.get("lang", "").lower().startswith("en"):
+                    rpr.set("lang", "zh-CN")
+                    run_changed = True
+                if run_changed:
+                    fixed += 1
+                    changed = True
+            if changed:
+                self.touch(part)
+        return fixed
 
     def set_shape_geometry(self, slide_part: str, shape_id: int, geom: tuple[int, int, int, int]) -> bool:
         """Set explicit xfrm (EMU) on a shape, overriding layout inheritance."""
@@ -1255,7 +1460,7 @@ class Pptx:
         if autofit:
             ET.SubElement(bp, A("normAutofit"))
         ET.SubElement(tx, A("lstStyle"))
-        for p in para_elements(paragraphs):
+        for p in para_elements(paragraphs, ea_font=self._ea_face()):
             tx.append(p)
         for i, ch in enumerate(list(sp_tree)):
             if _local(ch.tag) == "extLst":

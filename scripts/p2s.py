@@ -42,6 +42,7 @@ import p2s_render as R        # noqa: E402
 import p2s_evidence as EV     # noqa: E402
 import p2s_validate as V      # noqa: E402
 import p2s_contract as C      # noqa: E402
+import p2s_pdfqa as PDFQA     # noqa: E402
 
 TEXT_EXT = (".md", ".txt", ".tex", ".html", ".htm", ".rst", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml")
 IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".tif", ".tiff", ".emf", ".wmf")
@@ -542,6 +543,24 @@ def _collect_uncertainties(spec: dict, evidence_map: dict | None, render_manifes
     if render_manifest is not None and not render_manifest.get("ok"):
         out.append({"kind": "render_unavailable", "severity": "high",
                     "detail": "; ".join(render_manifest.get("errors") or ["no office renderer available"])})
+    geom = (render_manifest or {}).get("geometry") or {}
+    if geom.get("engine"):
+        for key, kind, sev in (("overlaps", "render_text_overlap", "high"),
+                               ("overflows", "render_text_outside_page", "high"),
+                               ("keepout_hits", "render_keepout_collision", "high"),
+                               ("blank_pages", "render_blank_page", "high"),
+                               ("missing_glyphs", "render_missing_glyph", "high"),
+                               ("small_font_lines", "render_small_font", "low")):
+            items = geom.get(key) or []
+            if not items:
+                continue
+            if key == "blank_pages":
+                detail = "blank rendered page(s): %s" % items[:10]
+            else:
+                pages = sorted({x.get("page") for x in items if isinstance(x, dict) and x.get("page")})
+                detail = "%d rendered-PDF issue(s) on page(s) %s; first=%s" % (
+                    len(items), pages[:10], json.dumps(items[0], ensure_ascii=False)[:160])
+            out.append({"kind": kind, "severity": sev, "detail": detail})
     if build_report:
         for e in build_report.get("slides", []):
             for w in e.get("warnings", []):
@@ -571,6 +590,33 @@ def _source_manifest(rec: dict) -> list[dict]:
     return out
 
 
+def _audit_rendered_pdf(deck_path: str, pdf_path: str, build_report: dict | None) -> dict | None:
+    """Rendered-PDF geometry audit (overlap / boundary / keep-out / blank / glyphs / min font)."""
+    if not os.path.exists(pdf_path):
+        return None
+    try:
+        pkg = E.Pptx.open(deck_path)
+        ko = pkg.decorative_keepouts()
+        per_page = [ko["by_layout"].get(e.get("layout_part"), []) for e in (build_report or {}).get("slides", [])]
+        return PDFQA.audit_pdf(pdf_path, keepouts_per_page=per_page, template_texts=ko["template_texts"])
+    except Exception as exc:  # noqa: BLE001
+        return {"engine": None, "error": "%s: %s" % (type(exc).__name__, exc), "pages": 0, "counts": {}}
+
+
+def _geometry_summary(g: dict | None) -> dict | None:
+    if not g:
+        return None
+    c = g.get("counts") or {}
+    return {"engine": g.get("engine"), "checked": bool(g.get("engine")),
+            "pages": g.get("pages"), "keepouts_checked": bool(g.get("keepouts_checked")),
+            "overlaps": c.get("overlaps", 0), "overflows": c.get("overflows", 0),
+            "template_overflows": c.get("template_overflows", 0),
+            "keepout_hits": c.get("keepout_hits", 0), "blank_pages": c.get("blank_pages", 0),
+            "missing_glyphs": c.get("missing_glyphs", 0), "small_font_lines": c.get("small_font_lines", 0),
+            "template_lines_whitelisted": c.get("template_lines_whitelisted", 0),
+            "min_font_pt": g.get("min_font_pt")}
+
+
 # --------------------------------------------------------------------------
 # pipeline steps
 # --------------------------------------------------------------------------
@@ -598,9 +644,14 @@ def _build_and_finish(rec: dict, spec: dict, workdir: str, output: str,
     # render
     if opts.get("no_render"):
         render_manifest = {"ok": False, "renderer": None, "pdf": None, "previews": [], "pages": 0,
-                           "errors": ["rendering skipped by --no-render"]}
+                           "errors": ["rendering skipped by --no-render"],
+                           "deck_sha256": _sha256(deck_path), "pdf_sha256": None, "previews_count": 0}
     else:
         render_manifest = R.render_deck(deck_path, output, dpi=int(opts.get("dpi") or 110))
+    if render_manifest.get("ok") and render_manifest.get("pdf"):
+        geom = _audit_rendered_pdf(deck_path, os.path.join(output, render_manifest["pdf"]), build_report)
+        if geom is not None:
+            render_manifest["geometry"] = geom
     _write_json(os.path.join(workdir, "render_manifest.json"), render_manifest)
     _write_json(os.path.join(output, "render_manifest.json"), render_manifest)
 
@@ -711,6 +762,27 @@ def _canonical(output, spec, deck_outline, outline, ev, render_manifest, build_r
     short_notes = {}
     for i, sl in enumerate(spec.get("slides") or [], 1):
         short_notes[i] = S.compose_notes_text(sl.get("notes"))
+    deck_sha = _sha256(os.path.join(output, "deck.pptx"))
+    pdf_rel = render_manifest.get("pdf") if render_manifest.get("ok") else None
+    pdf_sha = _sha256(os.path.join(output, pdf_rel)) if pdf_rel and os.path.exists(os.path.join(output, pdf_rel)) else None
+    slide_list = spec.get("slides") or []
+    rendering = {
+        "ok": bool(render_manifest.get("ok")),
+        "renderer": render_manifest.get("renderer"),
+        "pages": render_manifest.get("pages"),
+        "previews": len(prev),
+        "dpi": render_manifest.get("dpi"),
+        "pdf": pdf_rel,
+        "deck_sha256": deck_sha,
+        "pdf_sha256": pdf_sha,
+        "geometry": _geometry_summary(render_manifest.get("geometry")),
+    }
+    notes_summary = {"file": "speaker_notes.md", "json": "speaker_notes.json",
+                     "slides": len(slide_list),
+                     "chars": sum(len(S.compose_notes_text(sl.get("notes"))) for sl in slide_list)}
+    provenance = {"tool": "paper-to-academic-ppt (p2s)", "schema_version": "p2s-result/v1",
+                  "source_manifest": "source_manifest.json", "sources": sources,
+                  "deck_sha256": deck_sha, "pdf_sha256": pdf_sha}
     return {
         "case_id": spec.get("case_id"),
         "constraints": constraints,
@@ -720,7 +792,11 @@ def _canonical(output, spec, deck_outline, outline, ev, render_manifest, build_r
         "deck_title": spec.get("deck_title"),
         "slide_count": deck_outline.get("n_slides"),
         "deck_rel": "deck.pptx", "deck_abs": os.path.join(output, "deck.pptx"),
-        "pdf_rel": render_manifest.get("pdf") if render_manifest.get("ok") else None,
+        "deck_sha256": deck_sha, "pdf_sha256": pdf_sha,
+        "rendering": rendering,
+        "notes": notes_summary,
+        "provenance": provenance,
+        "pdf_rel": pdf_rel,
         "pdf_abs": os.path.join(output, render_manifest.get("pdf") or "deck.pdf"),
         "previews_rel": prev,
         "previews_abs": [os.path.join(output, p) for p in prev],

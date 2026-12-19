@@ -590,6 +590,29 @@ def build_deck(spec: dict, out_pptx: str, template_path: str | None = None,
         report["base"] = "(embedded default 16:9 template)"
         report["warnings"].append("no organizer template/deck found: used the embedded default template")
 
+    # East-Asian typeface for CJK runs: template theme EA font -> installed CJK font -> None + warning
+    report["ea_font"] = None
+    report["ea_font_source"] = "not-needed"
+    needs_cjk = E._has_cjk(json.dumps(slides, ensure_ascii=False))
+    if not needs_cjk:
+        # a starting deck may carry CJK design text even when the spec is English
+        for part in pkg.slide_parts():
+            if E._has_cjk("".join((t.text or "") for t in pkg.tree(part).iter(E.A("t")))):
+                needs_cjk = True
+                break
+    if needs_cjk:
+        tf = pkg.theme_fonts()
+        face, src = E.resolve_ea_font(tf.get("ea_minor") or tf.get("ea_major"))
+        pkg.ea_font = face
+        report["ea_font"] = face
+        report["ea_font_source"] = src
+        if src == "none":
+            report["warnings"].append(
+                "no CJK-capable font found (theme EA font empty; none of Microsoft YaHei / SimSun / "
+                "Noto Sans CJK SC / ... installed): CJK runs keep the theme font")
+        elif src == "assumed":
+            report["warnings"].append("font installation could not be probed; assumed CJK font %r is usable" % face)
+
     # template/deck structure record for the fidelity check
     before = {
         "layouts": [(l["name"], l["type"], len(l["placeholders"])) for l in pkg.layouts()],
@@ -655,6 +678,9 @@ def build_deck(spec: dict, out_pptx: str, template_path: str | None = None,
     report["n_slides"] = len(final_parts)
     if len(final_parts) != n_spec:
         report["errors"].append("built %d slides but spec has %d" % (len(final_parts), n_spec))
+    if needs_cjk:
+        # also cover CJK runs that came with a starting deck / kept design shapes untouched
+        report["ea_font_runs_fixed"] = pkg.ensure_ea_fonts()
     try:
         pkg.set_core_title(spec.get("deck_title") or "Presentation")
     except Exception:

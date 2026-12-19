@@ -116,3 +116,24 @@ Theme fonts of the template are kept. `fonts_available` compares the theme
 major/minor fonts against installed fonts (`fc-list` on Linux/macOS, the
 Windows Fonts directory on Windows). A missing font is reported, not silently
 replaced.
+
+CJK runs get an explicit East-Asian typeface: the template theme's EA font
+(`<a:majorFont>/<a:minorFont>/<a:ea>` or the `Hans` script font) when installed,
+otherwise the first installed font among `Microsoft YaHei`, `SimSun`,
+`Noto Sans CJK SC`, `Source Han Sans SC`, `WenQuanYi Zen Hei`, `PingFang SC`,
+`DengXian`; if none is found the theme font is kept and `build_report.warnings`
+says so. They also carry `lang="zh-CN"` (`altLang="en-US"` when the run mixes
+Latin characters). Runs that came with a starting deck are fixed up the same
+way (`ensure_ea_fonts`), and `ea_font_present` verifies every CJK run.
+
+## Keep-out zones and rendered-PDF geometry
+
+Non-placeholder shapes on the slide master (and on the layout when
+`showMasterSp` is on) are decorative keep-out zones for slide text - footer
+bars, logos, rules. Shapes covering 60% or more of the slide (backgrounds) are
+ignored. `Pptx.decorative_keepouts()` returns their rectangles in points per
+layout plus the texts the master/layout draws itself. After rendering,
+`p2s_pdfqa.audit_pdf` checks the PDF against these zones and for text overlap,
+page-edge overflow, blank pages, missing glyphs and tiny fonts; template-owned
+text (the footer) is whitelisted so a template that places its own footer a
+point or two off the edge does not fail the run.
