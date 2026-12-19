@@ -416,8 +416,10 @@ def _default_master_xml() -> str:
         '<p:spPr><a:xfrm><a:off x="0" y="6720000"/><a:ext cx="12192000" cy="138000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
         '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>'
         '<p:txBody><a:bodyPr rtlCol="0" anchor="ctr"/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>'
+        # Footer text box: 138000 EMU tall (same as the bar), centred 1.6 pt above the bar centre so the 9 pt
+        # line's ascenders stay inside the bar and its descenders clear the slide bottom by ~1.5 pt.
         '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Footer Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
-        '<p:spPr><a:xfrm><a:off x="609600" y="6780000"/><a:ext cx="6000000" cy="76200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+        '<p:spPr><a:xfrm><a:off x="609600" y="6700000"/><a:ext cx="6000000" cy="138000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
         '<p:txBody><a:bodyPr wrap="square" rtlCol="0" anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="900"><a:solidFill><a:srgbClr val="F2F5FA"/></a:solidFill></a:rPr><a:t>ACME Lab Journal Club  |  internal seminar template</a:t></a:r></a:p></p:txBody></p:sp>'
         '</p:spTree></p:cSld>'
         '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'

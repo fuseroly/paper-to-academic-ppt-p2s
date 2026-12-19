@@ -149,7 +149,7 @@ unverified_numbers / slides_without_evidence / native_table_slides`，干净退�
 | 证据映射 | 32/32 条证据核验通过（26 exact + 6 reference_only），每条带 `kind/confidence/supports/caveat`；幻灯片数字全部可在论文中找到 |
 | 讲解备注 | 6177 字符，由本页内容生成：如 S05 "…quote only the decisive numbers: 0.01 M, 0.140 mg/kg, 0.073 mg/kg, 20 t/ha, 48%, 18.2 g/kg; do not read the table aloud. State the caveat: (mean, n = 4)."；S04 示意图备注注明 "it is not experimental data"；`notes_not_slide_copy` PASS |
 | 自检 | 28 项检查 0 失败、1 SKIP（英文演示无 CJK，`ea_font_present` 跳过）；含 7 项渲染后 PDF 几何检查、python-pptx 独立回读、备注非复读、无溢出估算、无残余占位符 |
-| 渲染 | PowerPoint 导出 `deck.pdf` + 11 张 `previews/slide-NN.png`；几何审计 94 行文本 0 重叠/0 越界/0 keep-out 碰撞/0 缺字，最小字号 8.5pt（模板自身页脚越界 11 行按白名单豁免） |
+| 渲染 | PowerPoint 导出 `deck.pdf` + 11 张 `previews/slide-NN.png`；几何审计 94 行文本 0 重叠/0 越界/0 keep-out 碰撞/0 缺字，最小字号 8.5pt；母版页脚文字完整位于页内（字形框 y=529.4–538.4pt / 页高 540pt，距页底 1.6pt，`template_overflows = 0`；默认模板页脚框高 138000 EMU、居中于 10.87pt 页脚条内，`selftest.py` 有回归断言） |
 | 回归测试 | `selftest.py` 30/30 通过（1 项 SKIP 为需 `--render` 的渲染测试）；`--render` 31/31 通过 |
 
 **Agent 内容精修实测**（同一合成演示案例，按 `references/authoring_rules.md` 模拟一次内容精修：

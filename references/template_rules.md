@@ -12,7 +12,10 @@ layouts.
   is used: 16:9 (12192000 x 6858000 EMU), theme fonts Calibri Light / Calibri,
   dark slate + blue accent, 7 layouts - Title Slide, Section Header, Title and
   Content, Two Content, Title Only, Picture with Caption, Blank - and a
-  master footer bar.
+  master footer bar. Its 9 pt footer line sits in a 138000 EMU tall text box
+  centred 1.6 pt above the bar centre, so the glyph box ends 1.6 pt above the
+  slide bottom and is vertically centred in the 10.87 pt bar (a regression
+  check in `selftest.py` fails if the line would cross the slide edge).
 * Template sample slides are removed before building; masters, layouts, theme
   parts and `presentation.xml` slide size are kept.
 * `build_report["template_preserved"]` records layouts before/after, masters
@@ -176,5 +179,10 @@ ignored. `Pptx.decorative_keepouts()` returns their rectangles in points per
 layout plus the texts the master/layout draws itself. After rendering,
 `p2s_pdfqa.audit_pdf` checks the PDF against these zones and for text overlap,
 page-edge overflow, blank pages, missing glyphs and tiny fonts; template-owned
-text (the footer) is whitelisted so a template that places its own footer a
-point or two off the edge does not fail the run.
+text (the footer) is whitelisted so a supplied template that places its own
+footer a point or two off the edge is reported (`template_overflows` /
+`template_lines_whitelisted` in `geometry.counts`, detail of
+`render_no_boundary_overflow`) but does not fail the run. The skill never
+edits a supplied template's master/layout shapes to "fix" such text: the
+template stays byte-identical. Only the embedded default template (used when
+no template is supplied) is authored to keep its footer line inside the slide.

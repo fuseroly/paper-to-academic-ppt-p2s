@@ -73,6 +73,21 @@ def test_default_template_and_engine():
         layouts = tpl.layouts()
         assert len(layouts) == 7, len(layouts)
         pkg = E.Pptx.open(tpl_path)
+        # master footer: the 9 pt footer line must sit fully inside the slide (no clipped descenders)
+        W, H = pkg.slide_size()
+        mgeo = {}
+        for sp in pkg.tree("ppt/slideMasters/slideMaster1.xml").iter(E.P("sp")):
+            nm = sp.find(".//" + E.P("cNvPr"))
+            if nm is not None and nm.get("name") in ("Footer Bar", "Footer Text"):
+                off = sp.find(".//" + E.A("off"))
+                ext = sp.find(".//" + E.A("ext"))
+                rpr = sp.find(".//" + E.A("rPr"))
+                mgeo[nm.get("name")] = (int(off.get("y")), int(ext.get("cy")),
+                                        int(rpr.get("sz")) / 100.0 if rpr is not None and rpr.get("sz") else None)
+        fy, fcy, fsz = mgeo["Footer Text"]
+        line_emu = fsz * 1.22 * 12700.0
+        assert fy + fcy / 2.0 + line_emu / 2.0 <= H - 12700.0, ("footer line clipped at slide bottom", mgeo, H)
+        assert fy >= 0 and fy + fcy <= H and mgeo["Footer Bar"][0] + mgeo["Footer Bar"][1] <= H, mgeo
         s1 = pkg.add_slide("ppt/slideLayouts/slideLayout1.xml")
         t = pkg.find_placeholder_shape(s1, ("ctrTitle", "title"))
         b = pkg.find_placeholder_shape(s1, ("subTitle", "body", "obj"))
